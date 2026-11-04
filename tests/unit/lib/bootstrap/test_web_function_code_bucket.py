@@ -1,3 +1,4 @@
+import hashlib
 import json
 from unittest import TestCase
 from unittest.mock import MagicMock, patch
@@ -48,6 +49,18 @@ class TestWebFunctionCodeBucketStack(TestCase):
             WebFunctionCodeBucketStack("a" * 100 + "y").stack_name,
         )
         self.assertTrue(WebFunctionCodeBucketStack("my-app").stack_name.startswith("my-app-"))
+
+    def test_template_is_unchanged(self):
+        # verified_code_bucket rejects code bucket stacks whose template isn't exactly the current one, so changing
+        # the template would make the AWS SAM CLI treat every existing code bucket stack as not its own. If you change
+        # it, also accept stacks with the earlier template (or update them to the new one), then update this hash.
+        template = json.loads(get_code_bucket_template("my-app"))
+        digest = hashlib.sha256(json.dumps(template, sort_keys=True).encode()).hexdigest()
+        self.assertEqual(
+            digest,
+            "9786e1dc9e35b8a43f78cc2cda920134f6635e022af4a1ba111c395e23ed2064",
+            "The code bucket stack template changed: existing code bucket stacks would no longer be verified",
+        )
 
     def test_template_bucket_meets_web_function_requirements(self):
         template = json.loads(get_code_bucket_template("my-app"))
