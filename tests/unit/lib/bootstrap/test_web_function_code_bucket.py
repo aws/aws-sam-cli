@@ -5,18 +5,38 @@ from unittest.mock import MagicMock, patch
 from botocore.exceptions import ClientError
 
 from samcli.lib.bootstrap.web_function_code_bucket import (
-    CODE_BUCKET_OUTPUT_KEY,
     CODE_BUCKET_DELETED,
     CODE_BUCKET_NOT_FOUND,
+    CODE_BUCKET_OUTPUT_KEY,
     CODE_BUCKET_PROTECTED,
     WebFunctionCodeBucketStack,
-    keep_web_function_code_bucket,
     delete_web_function_code_bucket,
     get_code_bucket_template,
+    keep_web_function_code_bucket,
     manage_web_function_code_bucket,
     retained_web_functions,
+    verified_code_bucket,
 )
 from samcli.lib.utils.managed_cloudformation_stack import StackOutput
+
+
+def _code_stack_resources(cfn, parent="my-app", bucket="bkt", template=None, resource_type="AWS::S3::Bucket"):
+    """Make cfn describe a code bucket stack, by default the one the AWS SAM CLI creates for parent"""
+    cfn.get_template.return_value = {
+        "TemplateBody": template if template is not None else json.loads(get_code_bucket_template(parent))
+    }
+    cfn.describe_stack_resource.return_value = {
+        "StackResourceDetail": {"ResourceType": resource_type, "PhysicalResourceId": bucket}
+    }
+    return cfn
+
+
+# A stack someone else created under the code bucket stack's name, naming another bucket in its outputs
+SPOOFED_TEMPLATE = {
+    "AWSTemplateFormatVersion": "2010-09-09",
+    "Resources": {"Handle": {"Type": "AWS::CloudFormation::WaitConditionHandle"}},
+    "Outputs": {CODE_BUCKET_OUTPUT_KEY: {"Value": "protected-production-backups"}},
+}
 
 
 class TestWebFunctionCodeBucketStack(TestCase):
@@ -50,10 +70,12 @@ class TestWebFunctionCodeBucketStack(TestCase):
         self.assertIn("web-function/*/revision/*", allow["Condition"]["ArnLike"]["aws:SourceArn"]["Fn::Sub"])
 
 
+@patch("samcli.lib.bootstrap.web_function_code_bucket.boto3")
+@patch("samcli.lib.bootstrap.web_function_code_bucket.manage_stack")
 @patch("samcli.lib.bootstrap.web_function_code_bucket.click")
 class TestManageWebFunctionCodeBucket(TestCase):
-    @patch("samcli.lib.bootstrap.web_function_code_bucket.manage_stack")
-    def test_returns_the_bucket_name(self, manage_stack_mock, click_mock):
+    def test_returns_the_bucket_name(self, click_mock, manage_stack_mock, boto3_mock):
+        cfn = _code_stack_resources(boto3_mock.Session.return_value.client.return_value)
         manage_stack_mock.return_value = StackOutput([{"OutputKey": CODE_BUCKET_OUTPUT_KEY, "OutputValue": "bkt"}])
         self.assertEqual(
             manage_web_function_code_bucket("my-app", "us-east-1", "profile"),
@@ -63,19 +85,71 @@ class TestManageWebFunctionCodeBucket(TestCase):
         self.assertEqual(kwargs["stack_name"], WebFunctionCodeBucketStack("my-app").stack_name)
         self.assertEqual(kwargs["region"], "us-east-1")
         self.assertEqual(kwargs["profile"], "profile")
+        boto3_mock.Session.assert_called_once_with(profile_name="profile", region_name="us-east-1")
+        cfn.describe_stack_resource.assert_called_once_with(
+            StackName=WebFunctionCodeBucketStack("my-app").stack_name, LogicalResourceId="CodeBucket"
+        )
 
-    @patch("samcli.lib.bootstrap.web_function_code_bucket.manage_stack")
-    def test_missing_output_raises(self, manage_stack_mock, click_mock):
+    def test_uses_the_bucket_resource_not_the_output(self, click_mock, manage_stack_mock, boto3_mock):
+        _code_stack_resources(boto3_mock.Session.return_value.client.return_value, bucket="real-code-bucket")
+        manage_stack_mock.return_value = StackOutput(
+            [{"OutputKey": CODE_BUCKET_OUTPUT_KEY, "OutputValue": "attacker-capture"}]
+        )
+        bucket, _ = manage_web_function_code_bucket("my-app", "us-east-1", None)
+        self.assertEqual(bucket, "real-code-bucket")
+
+    def test_spoofed_code_bucket_stack_raises(self, click_mock, manage_stack_mock, boto3_mock):
         click_mock.ClickException = Exception
-        manage_stack_mock.return_value = StackOutput([])
-        with self.assertRaises(Exception):
+        cfn = _code_stack_resources(boto3_mock.Session.return_value.client.return_value, template=SPOOFED_TEMPLATE)
+        manage_stack_mock.return_value = StackOutput(
+            [{"OutputKey": CODE_BUCKET_OUTPUT_KEY, "OutputValue": "attacker-capture"}]
+        )
+        with self.assertRaisesRegex(Exception, "doesn't match"):
             manage_web_function_code_bucket("my-app", "us-east-1", None)
+        cfn.describe_stack_resource.assert_not_called()
+
+
+class TestVerifiedCodeBucket(TestCase):
+    def test_sam_cli_code_bucket_stack(self):
+        self.assertEqual(verified_code_bucket("my-app", _code_stack_resources(MagicMock())), "bkt")
+
+    def test_yaml_or_json_string_template(self):
+        cfn = _code_stack_resources(MagicMock(), template=get_code_bucket_template("my-app"))
+        self.assertEqual(verified_code_bucket("my-app", cfn), "bkt")
+
+    def test_spoofed_template(self):
+        self.assertIsNone(verified_code_bucket("my-app", _code_stack_resources(MagicMock(), template=SPOOFED_TEMPLATE)))
+
+    def test_template_for_another_stack(self):
+        cfn = _code_stack_resources(MagicMock(), parent="other-app")
+        self.assertIsNone(verified_code_bucket("my-app", cfn))
+
+    def test_modified_template(self):
+        template = json.loads(get_code_bucket_template("my-app"))
+        template["Resources"]["CodeBucket"]["DeletionPolicy"] = "Retain"
+        self.assertIsNone(verified_code_bucket("my-app", _code_stack_resources(MagicMock(), template=template)))
+
+    def test_unparsable_template(self):
+        self.assertIsNone(verified_code_bucket("my-app", _code_stack_resources(MagicMock(), template="{: [")))
+
+    def test_resource_is_not_a_bucket(self):
+        cfn = _code_stack_resources(MagicMock(), resource_type="AWS::CloudFormation::WaitConditionHandle")
+        self.assertIsNone(verified_code_bucket("my-app", cfn))
+
+    def test_bucket_not_created(self):
+        self.assertIsNone(verified_code_bucket("my-app", _code_stack_resources(MagicMock(), bucket="")))
+
+    def test_errors_are_raised(self):
+        cfn = MagicMock()
+        cfn.get_template.side_effect = ClientError({"Error": {"Code": "AccessDenied"}}, "GetTemplate")
+        with self.assertRaises(ClientError):
+            verified_code_bucket("my-app", cfn)
 
 
 @patch("samcli.lib.bootstrap.web_function_code_bucket.click")
 class TestDeleteWebFunctionCodeBucket(TestCase):
-    def _cfn(self, tags=None, outputs=None):
-        cfn = MagicMock()
+    def _cfn(self, tags=None, outputs=None, **resources):
+        cfn = _code_stack_resources(MagicMock(), **resources)
         cfn.describe_stacks.return_value = {
             "Stacks": [
                 {
@@ -138,6 +212,30 @@ class TestDeleteWebFunctionCodeBucket(TestCase):
         stack_name = WebFunctionCodeBucketStack("my-app").stack_name
         cfn.delete_stack.assert_called_once_with(StackName=stack_name)
         cfn.get_waiter.return_value.wait.assert_called_once()
+
+    def test_spoofed_code_bucket_stack_is_not_emptied_or_deleted(self, click_mock):
+        cfn = self._cfn(
+            outputs=[{"OutputKey": CODE_BUCKET_OUTPUT_KEY, "OutputValue": "protected-production-backups"}],
+            template=SPOOFED_TEMPLATE,
+        )
+        s3 = MagicMock()
+        self.assertEqual(delete_web_function_code_bucket("my-app", cfn, s3), CODE_BUCKET_NOT_FOUND)
+        s3.get_paginator.assert_not_called()
+        s3.delete_objects.assert_not_called()
+        cfn.delete_stack.assert_not_called()
+        cfn.list_imports.assert_not_called()
+        self.assertIn("doesn't match", click_mock.secho.call_args.args[0])
+
+    def test_empties_the_bucket_resource_not_the_output(self, click_mock):
+        cfn = self._cfn(
+            outputs=[{"OutputKey": CODE_BUCKET_OUTPUT_KEY, "OutputValue": "protected-production-backups"}],
+            bucket="real-code-bucket",
+        )
+        s3 = MagicMock()
+        s3.get_paginator.return_value.paginate.return_value = [{"Versions": [{"Key": "a", "VersionId": "1"}]}]
+        self.assertEqual(delete_web_function_code_bucket("my-app", cfn, s3), CODE_BUCKET_DELETED)
+        s3.get_paginator.return_value.paginate.assert_called_once_with(Bucket="real-code-bucket")
+        self.assertEqual(s3.delete_objects.call_args.kwargs["Bucket"], "real-code-bucket")
 
     def test_already_deleted_bucket_is_ignored(self, click_mock):
         cfn = self._cfn()
@@ -275,7 +373,7 @@ class TestKeepWebFunctionCodeBucket(TestCase):
         self.assertIn("Couldn't turn on termination protection", click_mock.secho.call_args.args[0])
 
     def test_imported_code_bucket_is_kept(self, click_mock):
-        cfn = MagicMock()
+        cfn = _code_stack_resources(MagicMock())
         cfn.describe_stacks.return_value = {
             "Stacks": [
                 {
@@ -294,7 +392,7 @@ class TestKeepWebFunctionCodeBucket(TestCase):
         self.assertIn("my-app-RetainedChild-ABC", click_mock.secho.call_args.args[0])
 
     def test_protected_code_bucket_stack_is_not_deleted(self, click_mock):
-        cfn = MagicMock()
+        cfn = _code_stack_resources(MagicMock())
         cfn.describe_stacks.return_value = {
             "Stacks": [
                 {
