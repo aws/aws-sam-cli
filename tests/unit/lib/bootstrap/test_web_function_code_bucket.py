@@ -21,13 +21,15 @@ from samcli.lib.bootstrap.web_function_code_bucket import (
 from samcli.lib.utils.managed_cloudformation_stack import StackOutput
 
 
-def _code_stack_resources(cfn, parent="my-app", bucket="bkt", template=None, resource_type="AWS::S3::Bucket"):
+def _code_stack_resources(
+    cfn, parent="my-app", bucket="bkt", template=None, resource_type="AWS::S3::Bucket", status="CREATE_COMPLETE"
+):
     """Make cfn describe a code bucket stack, by default the one the AWS SAM CLI creates for parent"""
     cfn.get_template.return_value = {
         "TemplateBody": template if template is not None else json.loads(get_code_bucket_template(parent))
     }
     cfn.describe_stack_resource.return_value = {
-        "StackResourceDetail": {"ResourceType": resource_type, "PhysicalResourceId": bucket}
+        "StackResourceDetail": {"ResourceType": resource_type, "PhysicalResourceId": bucket, "ResourceStatus": status}
     }
     return cfn
 
@@ -111,6 +113,12 @@ class TestManageWebFunctionCodeBucket(TestCase):
         bucket, _ = manage_web_function_code_bucket("my-app", "us-east-1", None)
         self.assertEqual(bucket, "real-code-bucket")
 
+    def test_failed_code_bucket_stack_raises(self, click_mock, manage_stack_mock, boto3_mock):
+        click_mock.ClickException = Exception
+        _code_stack_resources(boto3_mock.Session.return_value.client.return_value, status="DELETE_COMPLETE")
+        with self.assertRaisesRegex(Exception, "has no Lambda Web Function code bucket"):
+            manage_web_function_code_bucket("my-app", "us-east-1", None)
+
     def test_spoofed_code_bucket_stack_raises(self, click_mock, manage_stack_mock, boto3_mock):
         click_mock.ClickException = Exception
         cfn = _code_stack_resources(boto3_mock.Session.return_value.client.return_value, template=SPOOFED_TEMPLATE)
@@ -124,33 +132,60 @@ class TestManageWebFunctionCodeBucket(TestCase):
 
 class TestVerifiedCodeBucket(TestCase):
     def test_sam_cli_code_bucket_stack(self):
-        self.assertEqual(verified_code_bucket("my-app", _code_stack_resources(MagicMock())), "bkt")
+        self.assertEqual(verified_code_bucket("my-app", _code_stack_resources(MagicMock())), (True, "bkt"))
 
     def test_yaml_or_json_string_template(self):
         cfn = _code_stack_resources(MagicMock(), template=get_code_bucket_template("my-app"))
-        self.assertEqual(verified_code_bucket("my-app", cfn), "bkt")
+        self.assertEqual(verified_code_bucket("my-app", cfn), (True, "bkt"))
 
     def test_spoofed_template(self):
-        self.assertIsNone(verified_code_bucket("my-app", _code_stack_resources(MagicMock(), template=SPOOFED_TEMPLATE)))
+        self.assertEqual(
+            verified_code_bucket("my-app", _code_stack_resources(MagicMock(), template=SPOOFED_TEMPLATE)), (False, None)
+        )
 
     def test_template_for_another_stack(self):
         cfn = _code_stack_resources(MagicMock(), parent="other-app")
-        self.assertIsNone(verified_code_bucket("my-app", cfn))
+        self.assertEqual(verified_code_bucket("my-app", cfn), (False, None))
 
     def test_modified_template(self):
         template = json.loads(get_code_bucket_template("my-app"))
         template["Resources"]["CodeBucket"]["DeletionPolicy"] = "Retain"
-        self.assertIsNone(verified_code_bucket("my-app", _code_stack_resources(MagicMock(), template=template)))
+        self.assertEqual(
+            verified_code_bucket("my-app", _code_stack_resources(MagicMock(), template=template)), (False, None)
+        )
 
     def test_unparsable_template(self):
-        self.assertIsNone(verified_code_bucket("my-app", _code_stack_resources(MagicMock(), template="{: [")))
+        self.assertEqual(
+            verified_code_bucket("my-app", _code_stack_resources(MagicMock(), template="{: [")), (False, None)
+        )
 
     def test_resource_is_not_a_bucket(self):
         cfn = _code_stack_resources(MagicMock(), resource_type="AWS::CloudFormation::WaitConditionHandle")
-        self.assertIsNone(verified_code_bucket("my-app", cfn))
+        self.assertEqual(verified_code_bucket("my-app", cfn), (False, None))
 
     def test_bucket_not_created(self):
-        self.assertIsNone(verified_code_bucket("my-app", _code_stack_resources(MagicMock(), bucket="")))
+        self.assertEqual(verified_code_bucket("my-app", _code_stack_resources(MagicMock(), bucket="")), (True, None))
+
+    def test_bucket_deleted_in_a_rollback(self):
+        # What CloudFormation reports when creating the stack fails and rolls back
+        cfn = _code_stack_resources(MagicMock(), status="DELETE_COMPLETE")
+        self.assertEqual(verified_code_bucket("my-app", cfn), (True, None))
+
+    def test_no_bucket_resource(self):
+        cfn = _code_stack_resources(MagicMock())
+        cfn.describe_stack_resource.side_effect = ClientError(
+            {"Error": {"Code": "ValidationError", "Message": "Resource CodeBucket does not exist for stack x"}},
+            "DescribeStackResource",
+        )
+        self.assertEqual(verified_code_bucket("my-app", cfn), (True, None))
+
+    def test_other_describe_resource_errors_are_raised(self):
+        cfn = _code_stack_resources(MagicMock())
+        cfn.describe_stack_resource.side_effect = ClientError(
+            {"Error": {"Code": "AccessDenied", "Message": "not authorized"}}, "DescribeStackResource"
+        )
+        with self.assertRaises(ClientError):
+            verified_code_bucket("my-app", cfn)
 
     def test_errors_are_raised(self):
         cfn = MagicMock()
@@ -238,6 +273,13 @@ class TestDeleteWebFunctionCodeBucket(TestCase):
         cfn.delete_stack.assert_not_called()
         cfn.list_imports.assert_not_called()
         self.assertIn("doesn't match", click_mock.secho.call_args.args[0])
+
+    def test_failed_code_bucket_stack_is_deleted_without_emptying_a_bucket(self, click_mock):
+        cfn = self._cfn(outputs=[], status="DELETE_COMPLETE")
+        s3 = MagicMock()
+        self.assertEqual(delete_web_function_code_bucket("my-app", cfn, s3), CODE_BUCKET_DELETED)
+        s3.get_paginator.assert_not_called()
+        cfn.delete_stack.assert_called_once_with(StackName=WebFunctionCodeBucketStack("my-app").stack_name)
 
     def test_empties_the_bucket_resource_not_the_output(self, click_mock):
         cfn = self._cfn(
