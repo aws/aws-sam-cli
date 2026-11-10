@@ -15,8 +15,8 @@ from samcli.lib.bootstrap.web_function_code_bucket import (
     get_code_bucket_template,
     keep_web_function_code_bucket,
     manage_web_function_code_bucket,
+    resolve_code_bucket,
     retained_web_functions,
-    verified_code_bucket,
 )
 from samcli.lib.utils.managed_cloudformation_stack import StackOutput
 
@@ -53,7 +53,7 @@ class TestWebFunctionCodeBucketStack(TestCase):
         self.assertTrue(WebFunctionCodeBucketStack("my-app").stack_name.startswith("my-app-"))
 
     def test_template_is_unchanged(self):
-        # verified_code_bucket rejects code bucket stacks whose template isn't exactly the current one, so changing
+        # resolve_code_bucket rejects code bucket stacks whose template isn't exactly the current one, so changing
         # the template would make the AWS SAM CLI treat every existing code bucket stack as not its own. If you change
         # it, also accept stacks with the earlier template (or update them to the new one), then update this hash.
         template = json.loads(get_code_bucket_template("my-app"))
@@ -130,46 +130,46 @@ class TestManageWebFunctionCodeBucket(TestCase):
         cfn.describe_stack_resource.assert_not_called()
 
 
-class TestVerifiedCodeBucket(TestCase):
+class TestResolveCodeBucket(TestCase):
     def test_sam_cli_code_bucket_stack(self):
-        self.assertEqual(verified_code_bucket("my-app", _code_stack_resources(MagicMock())), (True, "bkt"))
+        self.assertEqual(resolve_code_bucket("my-app", _code_stack_resources(MagicMock())), (True, "bkt"))
 
     def test_yaml_or_json_string_template(self):
         cfn = _code_stack_resources(MagicMock(), template=get_code_bucket_template("my-app"))
-        self.assertEqual(verified_code_bucket("my-app", cfn), (True, "bkt"))
+        self.assertEqual(resolve_code_bucket("my-app", cfn), (True, "bkt"))
 
     def test_spoofed_template(self):
         self.assertEqual(
-            verified_code_bucket("my-app", _code_stack_resources(MagicMock(), template=SPOOFED_TEMPLATE)), (False, None)
+            resolve_code_bucket("my-app", _code_stack_resources(MagicMock(), template=SPOOFED_TEMPLATE)), (False, None)
         )
 
     def test_template_for_another_stack(self):
         cfn = _code_stack_resources(MagicMock(), parent="other-app")
-        self.assertEqual(verified_code_bucket("my-app", cfn), (False, None))
+        self.assertEqual(resolve_code_bucket("my-app", cfn), (False, None))
 
     def test_modified_template(self):
         template = json.loads(get_code_bucket_template("my-app"))
         template["Resources"]["CodeBucket"]["DeletionPolicy"] = "Retain"
         self.assertEqual(
-            verified_code_bucket("my-app", _code_stack_resources(MagicMock(), template=template)), (False, None)
+            resolve_code_bucket("my-app", _code_stack_resources(MagicMock(), template=template)), (False, None)
         )
 
     def test_unparsable_template(self):
         self.assertEqual(
-            verified_code_bucket("my-app", _code_stack_resources(MagicMock(), template="{: [")), (False, None)
+            resolve_code_bucket("my-app", _code_stack_resources(MagicMock(), template="{: [")), (False, None)
         )
 
     def test_resource_is_not_a_bucket(self):
         cfn = _code_stack_resources(MagicMock(), resource_type="AWS::CloudFormation::WaitConditionHandle")
-        self.assertEqual(verified_code_bucket("my-app", cfn), (False, None))
+        self.assertEqual(resolve_code_bucket("my-app", cfn), (False, None))
 
     def test_bucket_not_created(self):
-        self.assertEqual(verified_code_bucket("my-app", _code_stack_resources(MagicMock(), bucket="")), (True, None))
+        self.assertEqual(resolve_code_bucket("my-app", _code_stack_resources(MagicMock(), bucket="")), (True, None))
 
     def test_bucket_deleted_in_a_rollback(self):
         # What CloudFormation reports when creating the stack fails and rolls back
         cfn = _code_stack_resources(MagicMock(), status="DELETE_COMPLETE")
-        self.assertEqual(verified_code_bucket("my-app", cfn), (True, None))
+        self.assertEqual(resolve_code_bucket("my-app", cfn), (True, None))
 
     def test_no_bucket_resource(self):
         cfn = _code_stack_resources(MagicMock())
@@ -177,7 +177,7 @@ class TestVerifiedCodeBucket(TestCase):
             {"Error": {"Code": "ValidationError", "Message": "Resource CodeBucket does not exist for stack x"}},
             "DescribeStackResource",
         )
-        self.assertEqual(verified_code_bucket("my-app", cfn), (True, None))
+        self.assertEqual(resolve_code_bucket("my-app", cfn), (True, None))
 
     def test_other_describe_resource_errors_are_raised(self):
         cfn = _code_stack_resources(MagicMock())
@@ -185,13 +185,13 @@ class TestVerifiedCodeBucket(TestCase):
             {"Error": {"Code": "AccessDenied", "Message": "not authorized"}}, "DescribeStackResource"
         )
         with self.assertRaises(ClientError):
-            verified_code_bucket("my-app", cfn)
+            resolve_code_bucket("my-app", cfn)
 
     def test_errors_are_raised(self):
         cfn = MagicMock()
         cfn.get_template.side_effect = ClientError({"Error": {"Code": "AccessDenied"}}, "GetTemplate")
         with self.assertRaises(ClientError):
-            verified_code_bucket("my-app", cfn)
+            resolve_code_bucket("my-app", cfn)
 
 
 @patch("samcli.lib.bootstrap.web_function_code_bucket.click")

@@ -117,7 +117,7 @@ def manage_web_function_code_bucket(
         profile=profile,
     )
     cloudformation_client = boto3.Session(profile_name=profile, region_name=region).client("cloudformation")
-    is_sam_cli_stack, bucket_name = verified_code_bucket(parent_stack_name, cloudformation_client)
+    is_sam_cli_stack, bucket_name = resolve_code_bucket(parent_stack_name, cloudformation_client)
     if not is_sam_cli_stack:
         raise click.ClickException(
             f"Stack {code_stack.stack_name} doesn't match the Lambda Web Function code bucket stack the AWS SAM CLI "
@@ -133,10 +133,10 @@ def manage_web_function_code_bucket(
     return bucket_name, code_stack.export_name
 
 
-def verified_code_bucket(parent_stack_name: str, cloudformation_client: Any) -> Tuple[bool, Optional[str]]:
+def resolve_code_bucket(parent_stack_name: str, cloudformation_client: Any) -> Tuple[bool, Optional[str]]:
     """
-    Check a stack's code bucket stack. Return whether the AWS SAM CLI created it and, if so, its code bucket, or None
-    if it has none (its creation failed and was rolled back, say).
+    Find a stack's code bucket, checking first that the AWS SAM CLI created its code bucket stack. Return whether it
+    did and, if so, the code bucket, or None if the stack has none (its creation failed and was rolled back, say).
 
     The code bucket stack's name is predictable and anyone who can create stacks can add its tag, so neither proves
     the AWS SAM CLI created it. Check its template instead, and take the bucket from its CodeBucket resource rather
@@ -293,7 +293,7 @@ def delete_web_function_code_bucket(parent_stack_name: str, cloudformation_clien
         LOG.debug("Stack %s was not created by the AWS SAM CLI, not deleting it", code_stack.stack_name)
         return CODE_BUCKET_NOT_FOUND
     # Never empty a bucket named only by the stack's outputs: the stack may not be the AWS SAM CLI's
-    is_sam_cli_stack, bucket_name = verified_code_bucket(parent_stack_name, cloudformation_client)
+    is_sam_cli_stack, bucket_name = resolve_code_bucket(parent_stack_name, cloudformation_client)
     if not is_sam_cli_stack:
         click.secho(
             f"\n\tDidn't delete stack {code_stack.stack_name} or empty any bucket, because the stack doesn't match "
