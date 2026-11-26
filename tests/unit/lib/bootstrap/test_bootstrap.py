@@ -71,7 +71,7 @@ class TestBootstrapManagedStack(TestCase):
 class TestManagedStackTemplates(TestCase):
     @staticmethod
     def _fingerprint(template):
-        body = {key: template.get(key) for key in ("Resources", "Outputs")}
+        body = {key: value for key, value in template.items() if key not in ("Metadata", "Description")}
         return hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
 
     def test_current_template_is_accepted(self):
@@ -125,6 +125,14 @@ class TestResolveManagedBucket(TestCase):
             ),
             ("other resource", ["Resources", "Extra"], {"Type": "AWS::SNS::Topic"}),
             ("output", ["Outputs", "SourceBucket", "Value"], "attacker-bucket"),
+            # A macro could rewrite the bucket before CloudFormation creates it
+            ("macro", ["Transform"], ["SomeMacro", "AWS::Serverless-2016-10-31"]),
+            ("no transform", ["Transform"], None),
+            ("globals", ["Globals"], {"Function": {"Timeout": 3}}),
+            ("mappings", ["Mappings"], {"M": {"K": {"V": "x"}}}),
+            ("conditions", ["Conditions"], {"C": {"Fn::Equals": ["a", "a"]}}),
+            ("parameters", ["Parameters"], {"P": {"Type": "String"}}),
+            ("format version", ["AWSTemplateFormatVersion"], "2099-01-01"),
         ]
     )
     def test_changed_template(self, _, path, value):

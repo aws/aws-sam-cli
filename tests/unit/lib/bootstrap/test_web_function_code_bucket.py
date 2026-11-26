@@ -150,6 +150,14 @@ class TestResolveCodeBucket(TestCase):
         cfn = _code_stack_resources(MagicMock(), parent="other-app")
         self.assertEqual(resolve_code_bucket("my-app", cfn), (False, None))
 
+    def test_macro_in_transform(self):
+        # A macro could rewrite the bucket before CloudFormation creates it
+        template = json.loads(get_code_bucket_template("my-app"))
+        template["Transform"] = ["SomeMacro"]
+        self.assertEqual(
+            resolve_code_bucket("my-app", _code_stack_resources(MagicMock(), template=template)), (False, None)
+        )
+
     def test_modified_template(self):
         template = json.loads(get_code_bucket_template("my-app"))
         template["Resources"]["CodeBucket"]["DeletionPolicy"] = "Retain"

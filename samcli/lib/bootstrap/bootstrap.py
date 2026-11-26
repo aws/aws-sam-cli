@@ -22,22 +22,22 @@ SAM_CLI_STACK_NAME = "aws-sam-cli-managed-default"
 SOURCE_BUCKET_LOGICAL_ID = "SamCliSourceBucket"
 LOG = logging.getLogger(__name__)
 
-# Fingerprints (see _template_fingerprint) of the Resources and Outputs of every managed stack template the AWS SAM
-# CLI has created. The AWS SAM CLI never updates the managed stack, so a stack it created still has the template it
-# was created with. tests/unit/lib/bootstrap/managed_stack_templates holds each template. Keep every entry when the
-# template changes, and add the new one.
+# Fingerprints (see _template_fingerprint) of every managed stack template the AWS SAM CLI has created. Released
+# versions never update the managed stack, so a stack the AWS SAM CLI created still has one of these templates.
+# tests/unit/lib/bootstrap/managed_stack_templates holds each template. Keep every entry when the template changes,
+# and add the new one.
 SAM_CLI_MANAGED_STACK_TEMPLATES = frozenset(
     {
-        "f8588572d563a1ef6b8fe42b3ea01deb40d717a56c8972185969147954de5172",  # v0.33.1 (#1526)
-        "b79e7e8cb3e456ffd75e97edb968d1a9e0ef99829a1918d887d818832385b532",  # v0.33.1, bucket policy (#1573)
-        "a526ba56fa6493e908828e07ca62dc2be63718fe5092039c2ced8ec56f8feb1d",  # v0.33.1, versioning (#1579)
-        "1ea65832bfe6fd9ac323333b7f28324d655c1fe29e9072aa2cc467d8f380ad0c",  # v0.42.0, all partitions (#1784)
-        "eb518388ce7f1728c46bfbface0ae1a290050c4334778ad65ef27bc48087c960",  # v1.25.0, source account (#2999)
+        "a622cc3d9326d36864e1745b58def6e581dc732b39c4a0f18e263cf2e12b68bf",  # v0.33.1 (#1526)
+        "0951d06edd6fb4e8bbe59be0b47f4dacdfadf74d64dde73f91060ea4e4720c31",  # v0.33.1, bucket policy (#1573)
+        "183f96b3615a354789967df9276ee635b79d2bb7f81d322d0babf6f76dbed897",  # v0.33.1, versioning (#1579)
+        "ee49586f29ae18119203e0778f444478e0d4635470a6cb806101b29e2c2ec534",  # v0.42.0, all partitions (#1784)
+        "a7ab7765d49230bb2bf7a4778a37a9805c0de34fb6608ea2fd71b08af7609c7d",  # v1.25.0, source account (#2999)
         # v1.30.0 (#2815) isn't here: its bucket policy ARN was invalid, so its stacks failed to create (#3240)
-        "26e71182c5cda2715e47a0dd006fac2f5cc94dfa0909c7f3d7cd26d08bc722d4",  # v1.37.0, SecurityHub (#2953)
+        "fee84f4c7ef418e75a01e1f6586399500a4319549fd9693571ce33a91b094086",  # v1.37.0, SecurityHub (#2953)
         # Pre-release Lambda Web Function builds (October 2026) added a Lambda Web Function statement to the bucket
         # policy, before Web Functions got their own code bucket (#9340)
-        "34ad4f0a7ae7f55507c6f1b6d12b911c71f3712b3debd3bde495715bf8875f96",
+        "3dc81a7db097c6dc809a833ba68b627be35feb0a5e8cbf84c6fe31257548d680",
     }
 )
 
@@ -65,10 +65,14 @@ def manage_stack(profile, region):
 
 
 def _template_fingerprint(template: Any) -> Optional[str]:
-    """Fingerprint of a managed stack template's Resources and Outputs; its Metadata differs per installation"""
+    """
+    Fingerprint of a managed stack template, except its Metadata and Description: Metadata holds the AWS SAM CLI
+    version and installation ID. Every other section counts: a macro in Transform, say, could rewrite the bucket
+    before CloudFormation creates it.
+    """
     if not isinstance(template, dict):
         return None
-    body = {key: template.get(key) for key in ("Resources", "Outputs")}
+    body = {key: value for key, value in template.items() if key not in ("Metadata", "Description")}
     return hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
 
 
