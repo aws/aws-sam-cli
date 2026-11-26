@@ -1,0 +1,44 @@
+
+    AWSTemplateFormatVersion : '2010-09-09'
+    Transform: AWS::Serverless-2016-10-31
+    Description: Managed Stack for AWS SAM CLI
+
+    Metadata:
+        SamCliInfo: {"version": "0", "installationId": "x"}
+
+    Resources:
+      SamCliSourceBucket:
+        Type: AWS::S3::Bucket
+        Properties:
+          VersioningConfiguration:
+            Status: Enabled
+          Tags:
+            - Key: ManagedStackSource
+              Value: AwsSamCli
+
+      SamCliSourceBucketBucketPolicy:
+        Type: AWS::S3::BucketPolicy
+        Properties:
+          Bucket: !Ref SamCliSourceBucket
+          PolicyDocument:
+            Statement:
+              -
+                Action:
+                  - "s3:GetObject"
+                Effect: "Allow"
+                Resource:
+                  Fn::Join:
+                    - ""
+                    -
+                      - "arn:"
+                      - !Ref AWS::Partition
+                      - ":s3:::"
+                      - !Ref SamCliSourceBucket
+                      - "/*"
+                Principal:
+                  Service: serverlessrepo.amazonaws.com
+
+    Outputs:
+      SourceBucket:
+        Value: !Ref SamCliSourceBucket
+    

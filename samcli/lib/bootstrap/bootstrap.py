@@ -2,38 +2,106 @@
 Bootstrap's user's development environment by creating cloud resources required by SAM CLI
 """
 
+import hashlib
 import json
 import logging
-from typing import Optional
+from typing import Any, Dict, Optional, Tuple
 
 import boto3
 import click
+from botocore.config import Config
 from botocore.exceptions import ClientError
 
 from samcli import __version__
 from samcli.cli.global_config import GlobalConfig
 from samcli.commands.exceptions import AWSServiceClientError, UserException
-from samcli.lib.utils.managed_cloudformation_stack import StackOutput
 from samcli.lib.utils.managed_cloudformation_stack import manage_stack as manage_cloudformation_stack
+from samcli.yamlhelper import yaml_parse
 
 SAM_CLI_STACK_NAME = "aws-sam-cli-managed-default"
+SOURCE_BUCKET_LOGICAL_ID = "SamCliSourceBucket"
 LOG = logging.getLogger(__name__)
+
+# Fingerprints (see _template_fingerprint) of the Resources and Outputs of every managed stack template the AWS SAM
+# CLI has created. The AWS SAM CLI never updates the managed stack, so a stack it created still has the template it
+# was created with. tests/unit/lib/bootstrap/managed_stack_templates holds each template. Keep every entry when the
+# template changes, and add the new one.
+SAM_CLI_MANAGED_STACK_TEMPLATES = frozenset(
+    {
+        "f8588572d563a1ef6b8fe42b3ea01deb40d717a56c8972185969147954de5172",  # v0.33.1 (#1526)
+        "b79e7e8cb3e456ffd75e97edb968d1a9e0ef99829a1918d887d818832385b532",  # v0.33.1, bucket policy (#1573)
+        "a526ba56fa6493e908828e07ca62dc2be63718fe5092039c2ced8ec56f8feb1d",  # v0.33.1, versioning (#1579)
+        "1ea65832bfe6fd9ac323333b7f28324d655c1fe29e9072aa2cc467d8f380ad0c",  # v0.42.0, all partitions (#1784)
+        "eb518388ce7f1728c46bfbface0ae1a290050c4334778ad65ef27bc48087c960",  # v1.25.0, source account (#2999)
+        # v1.30.0 (#2815) isn't here: its bucket policy ARN was invalid, so its stacks failed to create (#3240)
+        "26e71182c5cda2715e47a0dd006fac2f5cc94dfa0909c7f3d7cd26d08bc722d4",  # v1.37.0, SecurityHub (#2953)
+    }
+)
 
 
 def manage_stack(profile, region):
-    outputs: StackOutput = manage_cloudformation_stack(
-        profile=None, region=region, stack_name=SAM_CLI_STACK_NAME, template_body=_get_stack_template()
-    )
+    stack_name = SAM_CLI_STACK_NAME
+    manage_cloudformation_stack(profile=None, region=region, stack_name=stack_name, template_body=_get_stack_template())
 
-    bucket_name = outputs.get("SourceBucket")
-    if bucket_name is None:
-        msg = (
-            "Stack " + SAM_CLI_STACK_NAME + " exists, but is missing the managed source bucket key. "
-            "Failing as this stack was likely not created by the AWS SAM CLI."
+    # The same client manage_cloudformation_stack used
+    cloudformation_client = boto3.client("cloudformation", config=Config(region_name=region if region else None))
+    is_sam_cli_stack, bucket_name = resolve_managed_bucket(cloudformation_client)
+    if not is_sam_cli_stack:
+        raise UserException(
+            f"Stack {stack_name} doesn't match the managed stack the AWS SAM CLI creates, so the AWS SAM CLI won't "
+            "upload artifacts to its bucket. If you didn't create or change this stack, find out who did. To deploy "
+            "now, use --s3-bucket to name a bucket you own instead of --resolve-s3."
         )
-        raise UserException(msg)
+    if not bucket_name:
+        raise UserException(
+            f"Stack {stack_name} has no managed S3 bucket, likely because creating it failed. Delete the stack, then "
+            "run the command again, or use --s3-bucket to name a bucket you own instead of --resolve-s3."
+        )
     # This bucket name is what we would write to a config file
     return bucket_name
+
+
+def _template_fingerprint(template: Any) -> Optional[str]:
+    """Fingerprint of a managed stack template's Resources and Outputs; its Metadata differs per installation"""
+    if not isinstance(template, dict):
+        return None
+    body = {key: template.get(key) for key in ("Resources", "Outputs")}
+    return hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
+
+
+def resolve_managed_bucket(cloudformation_client: Any) -> Tuple[bool, Optional[str]]:
+    """
+    Find the managed stack's bucket, checking first that the AWS SAM CLI created the stack. Return whether it did
+    and, if so, the bucket, or None if the stack has none (its creation failed and was rolled back, say).
+
+    The managed stack's name is fixed and anyone who can create stacks can add its tag, so neither proves the AWS SAM
+    CLI created it. Check its template against the ones the AWS SAM CLI has created instead, and take the bucket from
+    its SamCliSourceBucket resource rather than from an output it could set to any bucket. None of those templates
+    has a DeletionPolicy, so nor could an existing bucket have been imported into it.
+    """
+    body = cloudformation_client.get_template(StackName=SAM_CLI_STACK_NAME, TemplateStage="Original")["TemplateBody"]
+    try:
+        template = body if isinstance(body, dict) else yaml_parse(body)
+    except Exception:  # pylint: disable=broad-except
+        template = None
+    if _template_fingerprint(template) not in SAM_CLI_MANAGED_STACK_TEMPLATES:
+        LOG.debug("Stack %s doesn't have a managed stack template", SAM_CLI_STACK_NAME)
+        return False, None
+    try:
+        resource: Dict[str, Any] = cloudformation_client.describe_stack_resource(
+            StackName=SAM_CLI_STACK_NAME, LogicalResourceId=SOURCE_BUCKET_LOGICAL_ID
+        )["StackResourceDetail"]
+    except ClientError as ex:
+        if "does not exist" not in str(ex):
+            raise
+        LOG.debug("Stack %s has no %s resource", SAM_CLI_STACK_NAME, SOURCE_BUCKET_LOGICAL_ID)
+        return True, None
+    if resource.get("ResourceType") != "AWS::S3::Bucket":
+        return False, None
+    # A bucket CloudFormation deleted (in a rollback) is gone; another account could have since taken its name
+    if not resource.get("PhysicalResourceId") or resource.get("ResourceStatus") == "DELETE_COMPLETE":
+        return True, None
+    return True, resource["PhysicalResourceId"]
 
 
 def print_managed_s3_bucket_info(s3_bucket: str):
