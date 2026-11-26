@@ -35,6 +35,9 @@ SAM_CLI_MANAGED_STACK_TEMPLATES = frozenset(
         "eb518388ce7f1728c46bfbface0ae1a290050c4334778ad65ef27bc48087c960",  # v1.25.0, source account (#2999)
         # v1.30.0 (#2815) isn't here: its bucket policy ARN was invalid, so its stacks failed to create (#3240)
         "26e71182c5cda2715e47a0dd006fac2f5cc94dfa0909c7f3d7cd26d08bc722d4",  # v1.37.0, SecurityHub (#2953)
+        # Pre-release Lambda Web Function builds (October 2026) added a Lambda Web Function statement to the bucket
+        # policy, before Web Functions got their own code bucket (#9340)
+        "34ad4f0a7ae7f55507c6f1b6d12b911c71f3712b3debd3bde495715bf8875f96",
     }
 )
 
