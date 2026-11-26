@@ -11,6 +11,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import boto3
 import click
+from botocore.config import Config
 from botocore.exceptions import ClientError
 
 from samcli.lib.utils.hash import str_checksum
@@ -116,7 +117,12 @@ def manage_web_function_code_bucket(
         template_body=get_code_bucket_template(parent_stack_name),
         profile=profile,
     )
-    cloudformation_client = boto3.Session(profile_name=profile, region_name=region).client("cloudformation")
+    # The same client manage_stack used: the default session, which has SAM CLI's credential cache, unless a profile
+    # is given
+    if profile:
+        cloudformation_client = boto3.Session(profile_name=profile, region_name=region).client("cloudformation")
+    else:
+        cloudformation_client = boto3.client("cloudformation", config=Config(region_name=region if region else None))
     is_sam_cli_stack, bucket_name = resolve_code_bucket(parent_stack_name, cloudformation_client)
     if not is_sam_cli_stack:
         raise click.ClickException(

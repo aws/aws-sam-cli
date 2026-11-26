@@ -106,22 +106,25 @@ class TestManageWebFunctionCodeBucket(TestCase):
         )
 
     def test_uses_the_bucket_resource_not_the_output(self, click_mock, manage_stack_mock, boto3_mock):
-        _code_stack_resources(boto3_mock.Session.return_value.client.return_value, bucket="real-code-bucket")
+        _code_stack_resources(boto3_mock.client.return_value, bucket="real-code-bucket")
         manage_stack_mock.return_value = StackOutput(
             [{"OutputKey": CODE_BUCKET_OUTPUT_KEY, "OutputValue": "attacker-capture"}]
         )
         bucket, _ = manage_web_function_code_bucket("my-app", "us-east-1", None)
         self.assertEqual(bucket, "real-code-bucket")
+        # No profile: the default session, which has SAM CLI's credential cache
+        boto3_mock.Session.assert_not_called()
+        self.assertEqual(boto3_mock.client.call_args.args, ("cloudformation",))
 
     def test_failed_code_bucket_stack_raises(self, click_mock, manage_stack_mock, boto3_mock):
         click_mock.ClickException = Exception
-        _code_stack_resources(boto3_mock.Session.return_value.client.return_value, status="DELETE_COMPLETE")
+        _code_stack_resources(boto3_mock.client.return_value, status="DELETE_COMPLETE")
         with self.assertRaisesRegex(Exception, "has no Lambda Web Function code bucket"):
             manage_web_function_code_bucket("my-app", "us-east-1", None)
 
     def test_spoofed_code_bucket_stack_raises(self, click_mock, manage_stack_mock, boto3_mock):
         click_mock.ClickException = Exception
-        cfn = _code_stack_resources(boto3_mock.Session.return_value.client.return_value, template=SPOOFED_TEMPLATE)
+        cfn = _code_stack_resources(boto3_mock.client.return_value, template=SPOOFED_TEMPLATE)
         manage_stack_mock.return_value = StackOutput(
             [{"OutputKey": CODE_BUCKET_OUTPUT_KEY, "OutputValue": "attacker-capture"}]
         )
