@@ -3,10 +3,10 @@ import uuid
 
 import boto3
 import pytest
+from botocore.exceptions import ClientError
 
 from samcli.lib.bootstrap.web_function_code_bucket import CODE_BUCKET_OUTPUT_KEY, WebFunctionCodeBucketStack
 from tests.integration.delete.delete_integ_base import DeleteIntegBase
-from tests.integration.deploy.deploy_integ_base import ResourceType
 from tests.testing_utils import run_command
 
 
@@ -34,7 +34,8 @@ class TestDeleteForgedWebFunctionCodeBucketStack(DeleteIntegBase):
             {} if self.region == "us-east-1" else {"CreateBucketConfiguration": {"LocationConstraint": self.region}}
         )
         self.s3.create_bucket(Bucket=self.bucket, **location)
-        self.left_over_resources[ResourceType.S3_BUCKET].append(self.bucket)
+        # Cleanups run even if the rest of setUp fails, unlike tearDown
+        self.addCleanup(self._delete_bucket, self.bucket)
         self.s3.put_bucket_versioning(Bucket=self.bucket, VersioningConfiguration={"Status": "Enabled"})
         for body in (b"one", b"two"):
             self.s3.put_object(Bucket=self.bucket, Key="data.txt", Body=body)
@@ -49,8 +50,21 @@ class TestDeleteForgedWebFunctionCodeBucketStack(DeleteIntegBase):
             TemplateBody=json.dumps(forged_template),
             Tags=[{"Key": "ManagedStackSource", "Value": "AwsSamCli"}],
         )
-        self.stacks.append({"name": self.code_stack_name, "region": self.region})
+        self.addCleanup(self._delete_stack, self.code_stack_name)
         self.cfn.get_waiter("stack_create_complete").wait(StackName=self.code_stack_name)
+
+    def _delete_stack(self, stack_name):
+        self.cfn.delete_stack(StackName=stack_name)
+        self.cfn.get_waiter("stack_delete_complete").wait(StackName=stack_name)
+
+    def _delete_bucket(self, bucket_name):
+        try:
+            bucket = boto3.resource("s3", region_name=self.region).Bucket(bucket_name)
+            bucket.object_versions.delete()
+            bucket.delete()
+        except ClientError as ex:
+            if ex.response.get("Error", {}).get("Code") != "NoSuchBucket":
+                raise
 
     def test_forged_code_bucket_stack_is_left_alone(self):
         delete_command_list = self.get_delete_command_list(
