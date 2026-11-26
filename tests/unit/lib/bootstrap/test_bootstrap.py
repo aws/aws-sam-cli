@@ -62,6 +62,18 @@ class TestBootstrapManagedStack(TestCase):
             manage_stack("testProfile", "fakeRegion")
         cfn.describe_stack_resource.assert_not_called()
 
+    def test_missing_permissions_raise_a_user_error(self, manage_cfn_stack_mock, boto3_mock):
+        # Roles that used --resolve-s3 before may lack the permissions the check needs
+        cfn = boto3_mock.client.return_value
+        cfn.get_template.side_effect = ClientError(
+            {"Error": {"Code": "AccessDenied", "Message": "not authorized to perform: cloudformation:GetTemplate"}},
+            "GetTemplate",
+        )
+        with self.assertRaisesRegex(
+            UserException, "cloudformation:GetTemplate and cloudformation:DescribeStackResource"
+        ):
+            manage_stack("testProfile", "fakeRegion")
+
     def test_failed_managed_stack_raises(self, manage_cfn_stack_mock, boto3_mock):
         _managed_stack(boto3_mock.client.return_value, status="DELETE_COMPLETE")
         with self.assertRaisesRegex(UserException, "has no managed S3 bucket"):

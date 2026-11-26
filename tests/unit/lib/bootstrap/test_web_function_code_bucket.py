@@ -5,6 +5,7 @@ from unittest.mock import MagicMock, patch
 
 from botocore.exceptions import ClientError
 
+from samcli.commands.exceptions import UserException
 from samcli.lib.bootstrap.web_function_code_bucket import (
     CODE_BUCKET_DELETED,
     CODE_BUCKET_NOT_FOUND,
@@ -120,6 +121,16 @@ class TestManageWebFunctionCodeBucket(TestCase):
         click_mock.ClickException = Exception
         _code_stack_resources(boto3_mock.client.return_value, status="DELETE_COMPLETE")
         with self.assertRaisesRegex(Exception, "has no Lambda Web Function code bucket"):
+            manage_web_function_code_bucket("my-app", "us-east-1", None)
+
+    def test_errors_are_user_errors(self, click_mock, manage_stack_mock, boto3_mock):
+        cfn = boto3_mock.client.return_value
+        cfn.get_template.side_effect = ClientError({"Error": {"Code": "AccessDenied"}}, "GetTemplate")
+        with self.assertRaisesRegex(UserException, "cloudformation:GetTemplate"):
+            manage_web_function_code_bucket("my-app", "us-east-1", None)
+        _code_stack_resources(cfn, template=SPOOFED_TEMPLATE)
+        cfn.get_template.side_effect = None
+        with self.assertRaisesRegex(UserException, "doesn't match"):
             manage_web_function_code_bucket("my-app", "us-east-1", None)
 
     def test_spoofed_code_bucket_stack_raises(self, click_mock, manage_stack_mock, boto3_mock):
@@ -284,6 +295,15 @@ class TestDeleteWebFunctionCodeBucket(TestCase):
         cfn.delete_stack.assert_not_called()
         cfn.list_imports.assert_not_called()
         self.assertIn("doesn't match", click_mock.secho.call_args.args[0])
+
+    def test_missing_permissions_raise_a_user_error(self, click_mock):
+        cfn = self._cfn()
+        cfn.get_template.side_effect = ClientError({"Error": {"Code": "AccessDenied"}}, "GetTemplate")
+        s3 = MagicMock()
+        with self.assertRaisesRegex(UserException, "run sam delete --stack-name my-app again"):
+            delete_web_function_code_bucket("my-app", cfn, s3)
+        s3.get_paginator.assert_not_called()
+        cfn.delete_stack.assert_not_called()
 
     def test_failed_code_bucket_stack_is_deleted_without_emptying_a_bucket(self, click_mock):
         cfn = self._cfn(outputs=[], status="DELETE_COMPLETE")

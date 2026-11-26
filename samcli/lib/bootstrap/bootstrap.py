@@ -48,7 +48,15 @@ def manage_stack(profile, region):
 
     # The same client manage_cloudformation_stack used
     cloudformation_client = boto3.client("cloudformation", config=Config(region_name=region if region else None))
-    is_sam_cli_stack, bucket_name = resolve_managed_bucket(cloudformation_client)
+    try:
+        is_sam_cli_stack, bucket_name = resolve_managed_bucket(cloudformation_client)
+    except ClientError as ex:
+        raise UserException(
+            f"Couldn't check stack {stack_name} before using its bucket: {ex}. The AWS SAM CLI needs the "
+            "cloudformation:GetTemplate and cloudformation:DescribeStackResource permissions on it. Or use "
+            "--s3-bucket to name a bucket you own instead of --resolve-s3.",
+            wrapped_from=type(ex).__name__,
+        ) from ex
     if not is_sam_cli_stack:
         raise UserException(
             f"Stack {stack_name} doesn't match the managed stack the AWS SAM CLI creates, so the AWS SAM CLI won't "
