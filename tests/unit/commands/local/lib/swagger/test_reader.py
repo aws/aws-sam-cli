@@ -326,3 +326,40 @@ class TestSamSwaggerReader_parse_s3_location(TestCase):
     def test_must_parse_invalid_location(self, location):
         result = SwaggerReader._parse_s3_location(location)
         self.assertEqual(result, (None, None, None))
+
+
+class TestSamSwaggerReader_definition_body_string(TestCase):
+    def test_parse_aws_include_transform_with_string_data(self):
+        self.assertIsNone(parse_aws_include_transform('info:\n  description: "contains Fn::Transform text"\n'))
+
+    def test_read_parses_yaml_string_definition_body(self):
+        yaml_body = 'swagger: "2.0"\ninfo:\n  description: "uses Fn::Transform"\npaths: {}\n'
+        reader = SwaggerReader(definition_body=yaml_body)
+        result = reader.read()
+        self.assertEqual(result, {"swagger": "2.0", "info": {"description": "uses Fn::Transform"}, "paths": {}})
+
+    def test_read_parses_json_string_definition_body(self):
+        json_body = '{"openapi": "3.0.1", "paths": {}}'
+        reader = SwaggerReader(definition_body=json_body)
+        result = reader.read()
+        self.assertEqual(result, {"openapi": "3.0.1", "paths": {}})
+
+    @parameterized.expand(
+        [
+            param("plain scalar string"),
+            param("- item1\n- item2\n"),
+            param("bad: [unclosed"),
+        ]
+    )
+    def test_read_returns_none_for_invalid_or_non_mapping_string(self, body):
+        reader = SwaggerReader(definition_body=body)
+        self.assertIsNone(reader.read())
+
+    def test_read_string_include_transform_downloads_swagger(self):
+        include_yaml = "Fn::Transform:\n  Name: AWS::Include\n  Parameters:\n    Location: s3://mybucket/swagger.yaml\n"
+        expected = {"swagger": "2.0"}
+        reader = SwaggerReader(definition_body=include_yaml)
+        with patch.object(reader, "_download_swagger", return_value=expected) as download_mock:
+            result = reader.read()
+        download_mock.assert_called_once_with("s3://mybucket/swagger.yaml")
+        self.assertEqual(result, expected)

@@ -9,6 +9,7 @@ from urllib.parse import parse_qs, urlparse
 
 import boto3
 import botocore
+from yaml import YAMLError
 
 from samcli.yamlhelper import yaml_parse
 
@@ -41,7 +42,7 @@ def parse_aws_include_transform(data):
         Location of the included file, if available. None, otherwise
     """
 
-    if not data:
+    if not data or not isinstance(data, dict):
         return None
 
     if _FN_TRANSFORM not in data:
@@ -115,9 +116,9 @@ class SwaggerReader:
 
     def _read_from_definition_body(self):
         """
-        Read the Swagger document from DefinitionBody. It could either be an inline Swagger dictionary or an
-        AWS::Include macro that contains location of the included Swagger. In the later case, we will download and
-        parse the Swagger document.
+        Read the Swagger document from DefinitionBody. It could either be an inline Swagger dictionary, a
+        JSON/YAML string (e.g., resolved from Fn::Sub), or an AWS::Include macro that contains location of
+        the included Swagger. In the later case, we will download and parse the Swagger document.
 
         Returns
         -------
@@ -125,16 +126,28 @@ class SwaggerReader:
             Swagger document, if we were able to parse. None, otherwise
         """
 
+        definition_body = self.definition_body
+        if isinstance(definition_body, str):
+            try:
+                definition_body = yaml_parse(definition_body)
+            except (ValueError, YAMLError) as ex:
+                LOG.debug("Failed to parse DefinitionBody string as JSON/YAML", exc_info=ex)
+                return None
+
         # Let's try to parse it as AWS::Include Transform first. If not, then fall back to assuming the Swagger document
-        # was inclined directly into the body
-        location = parse_aws_include_transform(self.definition_body)
+        # was inlined directly into the body
+        location = parse_aws_include_transform(definition_body)
         if location:
             LOG.debug("Trying to download Swagger from %s", location)
             return self._download_swagger(location)
 
+        if not isinstance(definition_body, dict):
+            LOG.debug("Inline DefinitionBody is not a valid Swagger dictionary")
+            return None
+
         # Inline Swagger, just return the contents which should already be a dictionary
         LOG.debug("Detected Inline Swagger definition")
-        return self.definition_body
+        return definition_body
 
     def _download_swagger(self, location):
         """
