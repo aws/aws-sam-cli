@@ -126,9 +126,7 @@ class LambdaContainer(Container):
         )
         ports = LambdaContainer._get_exposed_ports(debug_options)
         config = LambdaContainer._get_config(lambda_image, image)
-        # 'custom' (customer-managed runtime) names no language, so its debug settings are those of the runtime
-        # that Metadata.BuildMethod names, the same runtime sam build builds the code for.
-        debug_runtime = build_method if runtime == CUSTOM_RUNTIME and Runtime.has_value(build_method) else runtime
+        debug_runtime = LambdaContainer._resolve_debug_runtime(runtime, packagetype, build_method)
         entry, container_env_vars = LambdaContainer._get_debug_settings(debug_runtime, debug_options)
         # Debug settings that replace the runtime image's own ENTRYPOINT (Python, Node.js, .NET) start the
         # runtime from the paths of a Lambda language base image. Java's keep the ENTRYPOINT, so they work on
@@ -339,6 +337,16 @@ class LambdaContainer(Container):
     @staticmethod
     def _get_config(lambda_image, image):
         return lambda_image.get_config(image)
+
+    @staticmethod
+    def _resolve_debug_runtime(runtime: Optional[str], packagetype: str, build_method: Optional[str]) -> Optional[str]:
+        """Resolve which runtime's debug settings apply to the container."""
+        # Image functions own their entrypoint and receive explicit --debug-args; do not wrap them with Zip defaults.
+        if packagetype == IMAGE:
+            return None
+        if runtime == CUSTOM_RUNTIME and Runtime.has_value(build_method):
+            return build_method
+        return runtime
 
     @staticmethod
     def _get_debug_settings(runtime, debug_options=None):  # pylint: disable=too-many-branches
