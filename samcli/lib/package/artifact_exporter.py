@@ -58,6 +58,7 @@ from samcli.lib.utils.resources import (
     AWS_SERVERLESS_APPLICATION,
     AWS_SERVERLESS_FUNCTION,
     RESOURCES_WITH_LOCAL_PATHS,
+    ensure_web_function_properties,
 )
 from samcli.lib.utils.s3 import parse_s3_url
 from samcli.yamlhelper import yaml_dump, yaml_parse
@@ -608,6 +609,7 @@ class Template:
 
         for resource_logical_id, resource in iter_regular_resources(self.template_dict):
             resource_type = resource.get("Type", None)
+            ensure_web_function_properties(resource)
             resource_dict = resource.get("Properties", {})
             resource_id = ResourceMetadataNormalizer.get_resource_id(resource, resource_logical_id)
             full_path = get_full_path(self.parent_stack_id, resource_id)

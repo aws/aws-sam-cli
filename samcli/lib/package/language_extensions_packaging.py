@@ -28,7 +28,7 @@ from samcli.lib.cfn_language_extensions.sam_integration import (
 )
 from samcli.lib.cfn_language_extensions.utils import FOREACH_REQUIRED_ELEMENTS, is_foreach_key
 from samcli.lib.package.packageable_resources import METADATA_EXPORTS
-from samcli.lib.utils.resources import AWS_LAMBDA_MICROVMIMAGE
+from samcli.lib.utils.resources import AWS_LAMBDA_MICROVMIMAGE, AWS_SERVERLESS_WEBFUNCTION
 
 LOG = logging.getLogger(__name__)
 
@@ -344,7 +344,12 @@ def _copy_artifact_uris(original_resource: Dict, exported_resource: Dict) -> Non
     original_props = original_resource.get("Properties", {})
     exported_props = exported_resource.get("Properties", {})
     resource_type = original_resource.get("Type", "")
-    _copy_artifact_uris_for_type(original_props, exported_props, resource_type)
+    attach_properties = resource_type == AWS_SERVERLESS_WEBFUNCTION and original_resource.get("Properties") is None
+    if attach_properties:
+        original_props = {}
+    copied = _copy_artifact_uris_for_type(original_props, exported_props, resource_type)
+    if copied and attach_properties:
+        original_resource["Properties"] = original_props
 
 
 def _copy_artifact_uris_for_type(

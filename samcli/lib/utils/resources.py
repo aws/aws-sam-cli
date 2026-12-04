@@ -141,6 +141,12 @@ SYNCABLE_STACK_RESOURCES = [AWS_SERVERLESS_APPLICATION, AWS_CLOUDFORMATION_STACK
 AWS_LAMBDA_FUNCTION_URL = "AWS::Lambda::Url"
 
 
+def ensure_web_function_properties(resource: dict) -> None:
+    """Attach a properties mapping for a WebFunction that inherits its settings from Globals."""
+    if resource.get("Type") == AWS_SERVERLESS_WEBFUNCTION and resource.get("Properties") is None:
+        resource["Properties"] = {}
+
+
 def get_packageable_resource_paths():
     """
     Resource Types with respective Locations that are package-able.
