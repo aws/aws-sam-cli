@@ -112,27 +112,27 @@ def manage_web_function_code_bucket(
     """Get or create a stack's code bucket stack; return the bucket name and its export name."""
     code_stack = WebFunctionCodeBucketStack(parent_stack_name)
     click.echo(f"\n\tLooking for the Lambda Web Function code bucket of stack {parent_stack_name}")
-    manage_stack(
-        region=region,
-        stack_name=code_stack.stack_name,
-        template_body=get_code_bucket_template(parent_stack_name),
-        profile=profile,
-    )
-    # The same client manage_stack used: the default session, which has SAM CLI's credential cache, unless a profile
+    # The same client manage_stack uses: the default session, which has SAM CLI's credential cache, unless a profile
     # is given
     if profile:
         cloudformation_client = boto3.Session(profile_name=profile, region_name=region).client("cloudformation")
     else:
         cloudformation_client = boto3.client("cloudformation", config=Config(region_name=region if region else None))
-    try:
-        is_sam_cli_stack, bucket_name = resolve_code_bucket(parent_stack_name, cloudformation_client)
-    except ClientError as ex:
-        raise UserException(
-            f"Couldn't check stack {code_stack.stack_name} before uploading Lambda Web Function code to its bucket: "
-            f"{ex}. The AWS SAM CLI needs the cloudformation:GetTemplate and cloudformation:DescribeStackResource "
-            "permissions on it.",
-            wrapped_from=type(ex).__name__,
-        ) from ex
+    # Check an existing stack directly. manage_stack would reject one whose creation failed, since it has no outputs,
+    # before the check could say what to do about it
+    resolved = _resolve_existing_code_bucket(parent_stack_name, cloudformation_client)
+    if resolved is None:
+        manage_stack(
+            region=region,
+            stack_name=code_stack.stack_name,
+            template_body=get_code_bucket_template(parent_stack_name),
+            profile=profile,
+        )
+        # Check the stack manage_stack created, or found if another process created it meanwhile
+        resolved = _resolve_existing_code_bucket(parent_stack_name, cloudformation_client)
+        if resolved is None:
+            raise UserException(f"Couldn't find stack {code_stack.stack_name} after creating it.")
+    is_sam_cli_stack, bucket_name = resolved
     if not is_sam_cli_stack:
         raise UserException(
             f"Stack {code_stack.stack_name} doesn't match the Lambda Web Function code bucket stack the AWS SAM CLI "
@@ -146,6 +146,24 @@ def manage_web_function_code_bucket(
         )
     click.echo(f"\tLambda Web Function code bucket: {bucket_name}")
     return bucket_name, code_stack.export_name
+
+
+def _resolve_existing_code_bucket(
+    parent_stack_name: str, cloudformation_client: Any
+) -> Optional[Tuple[bool, Optional[str]]]:
+    """resolve_code_bucket, or None if the code bucket stack doesn't exist"""
+    try:
+        return resolve_code_bucket(parent_stack_name, cloudformation_client)
+    except ClientError as ex:
+        # resolve_code_bucket handles a missing resource, so this is the stack
+        if "does not exist" in str(ex):
+            return None
+        raise UserException(
+            f"Couldn't check stack {WebFunctionCodeBucketStack(parent_stack_name).stack_name} before uploading Lambda "
+            f"Web Function code to its bucket: {ex}. The AWS SAM CLI needs the cloudformation:GetTemplate and "
+            "cloudformation:DescribeStackResource permissions on it.",
+            wrapped_from=type(ex).__name__,
+        ) from ex
 
 
 def resolve_code_bucket(parent_stack_name: str, cloudformation_client: Any) -> Tuple[bool, Optional[str]]:

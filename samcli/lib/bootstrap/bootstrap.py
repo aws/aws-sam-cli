@@ -44,19 +44,20 @@ SAM_CLI_MANAGED_STACK_TEMPLATES = frozenset(
 
 def manage_stack(profile, region):
     stack_name = SAM_CLI_STACK_NAME
-    manage_cloudformation_stack(profile=None, region=region, stack_name=stack_name, template_body=_get_stack_template())
-
-    # The same client manage_cloudformation_stack used
+    # The same client manage_cloudformation_stack uses
     cloudformation_client = boto3.client("cloudformation", config=Config(region_name=region if region else None))
-    try:
-        is_sam_cli_stack, bucket_name = resolve_managed_bucket(cloudformation_client)
-    except ClientError as ex:
-        raise UserException(
-            f"Couldn't check stack {stack_name} before using its bucket: {ex}. The AWS SAM CLI needs the "
-            "cloudformation:GetTemplate and cloudformation:DescribeStackResource permissions on it. Or use "
-            "--s3-bucket to name a bucket you own instead of --resolve-s3.",
-            wrapped_from=type(ex).__name__,
-        ) from ex
+    # Check an existing stack directly. manage_cloudformation_stack would reject one whose creation failed, since it
+    # has no outputs, before the check could say what to do about it
+    resolved = _resolve_existing_managed_bucket(cloudformation_client)
+    if resolved is None:
+        manage_cloudformation_stack(
+            profile=None, region=region, stack_name=stack_name, template_body=_get_stack_template()
+        )
+        # Check the stack manage_cloudformation_stack created, or found if another process created it meanwhile
+        resolved = _resolve_existing_managed_bucket(cloudformation_client)
+        if resolved is None:
+            raise UserException(f"Couldn't find stack {stack_name} after creating it.")
+    is_sam_cli_stack, bucket_name = resolved
     if not is_sam_cli_stack:
         raise UserException(
             f"Stack {stack_name} doesn't match the managed stack the AWS SAM CLI creates, so the AWS SAM CLI won't "
@@ -70,6 +71,22 @@ def manage_stack(profile, region):
         )
     # This bucket name is what we would write to a config file
     return bucket_name
+
+
+def _resolve_existing_managed_bucket(cloudformation_client: Any) -> Optional[Tuple[bool, Optional[str]]]:
+    """resolve_managed_bucket, or None if the managed stack doesn't exist"""
+    try:
+        return resolve_managed_bucket(cloudformation_client)
+    except ClientError as ex:
+        # resolve_managed_bucket handles a missing resource, so this is the stack
+        if "does not exist" in str(ex):
+            return None
+        raise UserException(
+            f"Couldn't check stack {SAM_CLI_STACK_NAME} before using its bucket: {ex}. The AWS SAM CLI needs the "
+            "cloudformation:GetTemplate and cloudformation:DescribeStackResource permissions on it. Or use "
+            "--s3-bucket to name a bucket you own instead of --resolve-s3.",
+            wrapped_from=type(ex).__name__,
+        ) from ex
 
 
 def _template_fingerprint(template: Any) -> Optional[str]:

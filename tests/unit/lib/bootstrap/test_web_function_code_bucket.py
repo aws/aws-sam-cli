@@ -90,8 +90,13 @@ class TestWebFunctionCodeBucketStack(TestCase):
 @patch("samcli.lib.bootstrap.web_function_code_bucket.manage_stack")
 @patch("samcli.lib.bootstrap.web_function_code_bucket.click")
 class TestManageWebFunctionCodeBucket(TestCase):
-    def test_returns_the_bucket_name(self, click_mock, manage_stack_mock, boto3_mock):
+    def test_missing_stack_is_created_then_checked(self, click_mock, manage_stack_mock, boto3_mock):
         cfn = _code_stack_resources(boto3_mock.Session.return_value.client.return_value)
+        template = cfn.get_template.return_value
+        cfn.get_template.side_effect = [
+            ClientError({"Error": {"Code": "ValidationError", "Message": "Stack does not exist"}}, "GetTemplate"),
+            template,
+        ]
         manage_stack_mock.return_value = StackOutput([{"OutputKey": CODE_BUCKET_OUTPUT_KEY, "OutputValue": "bkt"}])
         self.assertEqual(
             manage_web_function_code_bucket("my-app", "us-east-1", "profile"),
@@ -106,22 +111,23 @@ class TestManageWebFunctionCodeBucket(TestCase):
             StackName=WebFunctionCodeBucketStack("my-app").stack_name, LogicalResourceId="CodeBucket"
         )
 
-    def test_uses_the_bucket_resource_not_the_output(self, click_mock, manage_stack_mock, boto3_mock):
+    def test_existing_stack_uses_the_bucket_resource_not_the_output(self, click_mock, manage_stack_mock, boto3_mock):
         _code_stack_resources(boto3_mock.client.return_value, bucket="real-code-bucket")
-        manage_stack_mock.return_value = StackOutput(
-            [{"OutputKey": CODE_BUCKET_OUTPUT_KEY, "OutputValue": "attacker-capture"}]
-        )
         bucket, _ = manage_web_function_code_bucket("my-app", "us-east-1", None)
         self.assertEqual(bucket, "real-code-bucket")
+        manage_stack_mock.assert_not_called()
         # No profile: the default session, which has SAM CLI's credential cache
         boto3_mock.Session.assert_not_called()
         self.assertEqual(boto3_mock.client.call_args.args, ("cloudformation",))
 
     def test_failed_code_bucket_stack_raises(self, click_mock, manage_stack_mock, boto3_mock):
-        click_mock.ClickException = Exception
+        # manage_stack rejects a stack without outputs, like one whose creation rolled back, before the check could
+        # explain it, so it must not run for an existing stack
+        manage_stack_mock.side_effect = UserException("missing Tags and/or Outputs")
         _code_stack_resources(boto3_mock.client.return_value, status="DELETE_COMPLETE")
-        with self.assertRaisesRegex(Exception, "has no Lambda Web Function code bucket"):
+        with self.assertRaisesRegex(UserException, "has no Lambda Web Function code bucket"):
             manage_web_function_code_bucket("my-app", "us-east-1", None)
+        manage_stack_mock.assert_not_called()
 
     def test_errors_are_user_errors(self, click_mock, manage_stack_mock, boto3_mock):
         cfn = boto3_mock.client.return_value

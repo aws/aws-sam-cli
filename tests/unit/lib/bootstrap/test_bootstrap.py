@@ -21,6 +21,11 @@ from samcli.yamlhelper import yaml_parse
 # Every managed stack template the AWS SAM CLI has created, named by the release that introduced it and its PR
 MANAGED_STACK_TEMPLATES_DIR = Path(__file__).parent / "managed_stack_templates"
 
+STACK_DOES_NOT_EXIST = ClientError(
+    {"Error": {"Code": "ValidationError", "Message": f"Stack with id {SAM_CLI_STACK_NAME} does not exist"}},
+    "GetTemplate",
+)
+
 # A stack someone else created under the managed stack's name, naming another bucket in its outputs
 SPOOFED_TEMPLATE = {
     "AWSTemplateFormatVersion": "2010-09-09",
@@ -47,14 +52,27 @@ def _managed_stack(cfn, template=None, bucket="managed-bucket", resource_type="A
 @patch("samcli.lib.bootstrap.bootstrap.boto3")
 @patch("samcli.lib.bootstrap.bootstrap.manage_cloudformation_stack")
 class TestBootstrapManagedStack(TestCase):
-    def test_returns_the_bucket_resource_not_the_output(self, manage_cfn_stack_mock, boto3_mock):
+    def test_existing_stack_returns_the_bucket_resource_not_the_output(self, manage_cfn_stack_mock, boto3_mock):
         cfn = _managed_stack(boto3_mock.client.return_value, bucket="managed-bucket")
         self.assertEqual(manage_stack("testProfile", "fakeRegion"), "managed-bucket")
-        self.assertEqual(manage_cfn_stack_mock.call_args.kwargs["stack_name"], SAM_CLI_STACK_NAME)
+        manage_cfn_stack_mock.assert_not_called()
         cfn.get_template.assert_called_once_with(StackName=SAM_CLI_STACK_NAME, TemplateStage="Original")
         cfn.describe_stack_resource.assert_called_once_with(
             StackName=SAM_CLI_STACK_NAME, LogicalResourceId="SamCliSourceBucket"
         )
+
+    def test_missing_stack_is_created_then_checked(self, manage_cfn_stack_mock, boto3_mock):
+        cfn = _managed_stack(boto3_mock.client.return_value, bucket="managed-bucket")
+        template = cfn.get_template.return_value
+        cfn.get_template.side_effect = [STACK_DOES_NOT_EXIST, template]
+        self.assertEqual(manage_stack("testProfile", "fakeRegion"), "managed-bucket")
+        self.assertEqual(manage_cfn_stack_mock.call_args.kwargs["stack_name"], SAM_CLI_STACK_NAME)
+        self.assertEqual(cfn.get_template.call_count, 2)
+
+    def test_stack_missing_after_creating_it_raises(self, manage_cfn_stack_mock, boto3_mock):
+        boto3_mock.client.return_value.get_template.side_effect = STACK_DOES_NOT_EXIST
+        with self.assertRaisesRegex(UserException, "after creating it"):
+            manage_stack("testProfile", "fakeRegion")
 
     def test_spoofed_managed_stack_raises(self, manage_cfn_stack_mock, boto3_mock):
         cfn = _managed_stack(boto3_mock.client.return_value, template=SPOOFED_TEMPLATE)
@@ -75,9 +93,13 @@ class TestBootstrapManagedStack(TestCase):
             manage_stack("testProfile", "fakeRegion")
 
     def test_failed_managed_stack_raises(self, manage_cfn_stack_mock, boto3_mock):
+        # manage_cloudformation_stack rejects a stack without outputs, like one whose creation rolled back, before the
+        # check could explain it, so it must not run for an existing stack
+        manage_cfn_stack_mock.side_effect = UserException("missing Tags and/or Outputs")
         _managed_stack(boto3_mock.client.return_value, status="DELETE_COMPLETE")
         with self.assertRaisesRegex(UserException, "has no managed S3 bucket"):
             manage_stack("testProfile", "fakeRegion")
+        manage_cfn_stack_mock.assert_not_called()
 
 
 class TestManagedStackTemplates(TestCase):
