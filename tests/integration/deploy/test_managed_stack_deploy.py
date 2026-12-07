@@ -1,6 +1,5 @@
 import json
 import os
-from unittest import skipIf
 
 import boto3
 import pytest
@@ -14,16 +13,13 @@ from tests.integration.deploy.deploy_integ_base import DeployIntegBase
 PYTHON_VERSION = os.environ.get("PYTHON_VERSION", "0.0.0")
 
 # These tests require AWS credentials; they are gated by the requires_credential marker.
-# Limits the managed stack tests to be run on a single python version to avoid CI race conditions
-IS_TARGETTED_PYTHON_VERSION = PYTHON_VERSION.startswith("3.8")
-
 CFN_PYTHON_VERSION_SUFFIX = PYTHON_VERSION.replace(".", "-")
 # Set region for managed stacks to be in a different region than the ones in deploy
 DEFAULT_REGION = "us-west-2"
 
 
+# These tests delete and recreate the shared managed stack, so they run one at a time (in one xdist group)
 @pytest.mark.requires_credential
-@skipIf(not IS_TARGETTED_PYTHON_VERSION, "Managed stack tests run on the targetted Python version only")
 @pytest.mark.xdist_group(name="managed_stack")
 class TestManagedStackDeploy(DeployIntegBase):
     def setUp(self):
