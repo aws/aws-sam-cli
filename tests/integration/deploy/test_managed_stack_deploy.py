@@ -1,5 +1,5 @@
+import json
 import os
-from unittest import skipIf
 
 import boto3
 import pytest
@@ -13,16 +13,13 @@ from tests.integration.deploy.deploy_integ_base import DeployIntegBase
 PYTHON_VERSION = os.environ.get("PYTHON_VERSION", "0.0.0")
 
 # These tests require AWS credentials; they are gated by the requires_credential marker.
-# Limits the managed stack tests to be run on a single python version to avoid CI race conditions
-IS_TARGETTED_PYTHON_VERSION = PYTHON_VERSION.startswith("3.8")
-
 CFN_PYTHON_VERSION_SUFFIX = PYTHON_VERSION.replace(".", "-")
 # Set region for managed stacks to be in a different region than the ones in deploy
 DEFAULT_REGION = "us-west-2"
 
 
+# These tests delete and recreate the shared managed stack, so they run one at a time (in one xdist group)
 @pytest.mark.requires_credential
-@skipIf(not IS_TARGETTED_PYTHON_VERSION, "Managed stack tests run on the targetted Python version only")
 @pytest.mark.xdist_group(name="managed_stack")
 class TestManagedStackDeploy(DeployIntegBase):
     def setUp(self):
@@ -82,6 +79,40 @@ class TestManagedStackDeploy(DeployIntegBase):
         # Remove samconfig.toml
         os.remove(self.test_data_path.joinpath(DEFAULT_CONFIG_FILE_NAME))
         self._managed_stack_sanity_check(self.cfn_client, self.s3_client, DEFAULT_REGION)
+
+    @parameterized.expand(["aws-serverless-function.yaml"])
+    def test_forged_managed_stack_is_not_used(self, template_file):
+        # Someone who can create stacks creates the managed stack before the AWS SAM CLI does, with the AWS SAM CLI's
+        # tag and an output naming another bucket. sam deploy --resolve-s3 must not upload to that bucket.
+        forged_bucket = "sam-cli-integ-forged-managed-bucket-does-not-exist"
+        forged_template = {
+            "AWSTemplateFormatVersion": "2010-09-09",
+            "Resources": {"Handle": {"Type": "AWS::CloudFormation::WaitConditionHandle"}},
+            "Outputs": {"SourceBucket": {"Value": forged_bucket}},
+        }
+        self.cfn_client.create_stack(
+            StackName=SAM_CLI_STACK_NAME,
+            TemplateBody=json.dumps(forged_template),
+            Tags=[{"Key": "ManagedStackSource", "Value": "AwsSamCli"}],
+        )
+        self.cfn_client.get_waiter("stack_create_complete").wait(StackName=SAM_CLI_STACK_NAME)
+
+        stack_name = self._method_to_stack_name(self.id())
+        self.stacks.append({"name": stack_name, "region": DEFAULT_REGION})
+        deploy_command_list = self.get_deploy_command_list(
+            template_file=self.test_data_path.joinpath(template_file),
+            stack_name=stack_name,
+            capabilities="CAPABILITY_IAM",
+            parameter_overrides="Parameter=Clarity",
+            resolve_s3=True,
+            region=DEFAULT_REGION,
+        )
+        deploy_process_execute = self.run_command(deploy_command_list)
+
+        self.assertNotEqual(deploy_process_execute.process.returncode, 0)
+        self.assertIn("doesn't match the managed stack", str(deploy_process_execute.stderr))
+        self.assertNotIn(forged_bucket, str(deploy_process_execute.stdout))
+        self.assertFalse(self._does_stack_exist(self.cfn_client, stack_name))
 
     def _delete_managed_stack(self, cfn_client, s3_client, region, wait=True):
         if not self._does_stack_exist(cfn_client, SAM_CLI_STACK_NAME):

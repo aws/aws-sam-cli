@@ -58,8 +58,16 @@ ln -sf /opt/openssl/lib64 /opt/openssl/lib
 cd ../../
 
 echo "Building zlib"
-curl -fL "https://www.zlib.net/zlib-${zlib_version}.tar.gz" --output zlib.tar.gz || \
-    curl -fL "https://github.com/madler/zlib/releases/download/v${zlib_version}/zlib-${zlib_version}.tar.gz" --output zlib.tar.gz
+# zlib.net moves a release to fossils/ when the next one comes out, and its old path may then return a page
+# instead of failing, so take the first download that is a valid gzip archive
+for zlib_url in \
+    "https://github.com/madler/zlib/releases/download/v${zlib_version}/zlib-${zlib_version}.tar.gz" \
+    "https://www.zlib.net/fossils/zlib-${zlib_version}.tar.gz" \
+    "https://www.zlib.net/zlib-${zlib_version}.tar.gz"; do
+    if curl -fL "$zlib_url" --output zlib.tar.gz && gzip -t zlib.tar.gz; then
+        break
+    fi
+done
 tar xvf zlib.tar.gz
 cd zlib-${zlib_version}
 ./configure && make -j8 && make -j8 install
