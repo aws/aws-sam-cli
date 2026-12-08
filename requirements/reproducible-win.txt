@@ -14,9 +14,9 @@ attrs==26.1.0 \
     # via
     #   jsonschema
     #   referencing
-aws-lambda-builders==1.71.0 \
-    --hash=sha256:001f1501bd4ec5bab104ea2491d6c3fabeb922ddfcc0fe5a28ded9a76d6e3895 \
-    --hash=sha256:d904e1a21c172398eba74d15a9723273751d975fd5a83b36112f0a47f60cf275
+aws-lambda-builders==1.72.0 \
+    --hash=sha256:3ffd826f7f9c665e3aaa887ce445a35fd30bedf8d5e60c3013477852c8595339 \
+    --hash=sha256:bb76a4f3a79f04e0cd6c0dee38f05efba59383d9e29ca883073ac478720ca44a
     # via aws-sam-cli (pyproject.toml)
 aws-sam-translator==1.118.0 \
     --hash=sha256:117885ba599c6f890c3a5ed20d80dde2a2a3b8c5a784fa58fdccd8ae822f34ef \
