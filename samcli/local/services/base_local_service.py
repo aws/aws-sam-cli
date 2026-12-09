@@ -87,7 +87,10 @@ class BaseLocalService:
         if not self._app:
             raise RuntimeError("The application must be created before running")
 
-        self._server = make_server(self.host, self.port, self._app, threaded=True, ssl_context=self.ssl_context)
+        try:
+            self._server = make_server(self.host, self.port, self._app, threaded=True, ssl_context=self.ssl_context)
+        except SystemExit as ex:
+            raise OSError(f"Failed to bind local service on {self.host}:{self.port} (exit code {ex.code})") from ex
         port = int(self._server.server_port)
         self.port = port
         self._server_thread = threading.Thread(target=self._server.serve_forever, daemon=True)

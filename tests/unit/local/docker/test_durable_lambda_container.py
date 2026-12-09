@@ -587,25 +587,9 @@ class TestDurableLambdaContainer(TestCase):
         self, _name, is_warm_runtime, should_cleanup, mock_delete, mock_stop, mock_base_wait
     ):
         container = self._create_container(is_warm_runtime=is_warm_runtime)
-        stdout, stderr, start_timer = Mock(), Mock(), Mock()
-        container.wait_for_result(
-            full_path="ChildDurable",
-            event='{"Input": "{}"}',
-            stdout=stdout,
-            stderr=stderr,
-            start_timer=start_timer,
-            handler_invoke=True,
-            tenant_id="tenant-1",
-        )
-        mock_base_wait.assert_called_once_with(
-            container,
-            full_path="ChildDurable",
-            event='{"Input": "{}"}',
-            stdout=stdout,
-            stderr=stderr,
-            start_timer=start_timer,
-            tenant_id="tenant-1",
-        )
+        kw = dict(full_path="C", event="{}", stdout=Mock(), stderr=Mock(), start_timer=Mock(), tenant_id="t1")
+        container.wait_for_result(**kw, handler_invoke=True)
+        mock_base_wait.assert_called_once_with(container, **kw)
         self.assertEqual(
             (mock_stop.called, mock_delete.called, container.is_cleaned_up),
             (should_cleanup, should_cleanup, should_cleanup),
@@ -617,9 +601,7 @@ class TestDurableLambdaContainer(TestCase):
         container = self._create_container(is_warm_runtime=True)
         container.force_stop()
         container.force_stop()
-        mock_stop.assert_called_once()
-        mock_delete.assert_called_once()
-        self.assertTrue(container.is_cleaned_up)
+        self.assertEqual((mock_stop.call_count, mock_delete.call_count, container.is_cleaned_up), (1, 1, True))
 
     @patch("samcli.local.docker.durable_lambda_container.LambdaContainer.stop")
     def test_cleanup_if_needed_handles_exception(self, mock_stop):

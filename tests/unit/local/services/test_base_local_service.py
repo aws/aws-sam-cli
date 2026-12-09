@@ -78,35 +78,32 @@ class TestLocalHostRunner(TestCase):
             service.create()
 
     def test_start_background_raises_when_app_not_created(self):
-        service = BaseLocalService(is_debugging=False, port=0, host="127.0.0.1", ssl_context=None)
+        svc = BaseLocalService(False, port=0, host="127.0.0.1", ssl_context=None)
+        self.assertRaises(RuntimeError, svc.start_background)
 
-        with self.assertRaises(RuntimeError):
-            service.start_background()
+    def test_start_background_serves_requests_stops_and_converts_bind_error(self):
+        import socket
 
-    def test_start_background_serves_requests_and_stops_cleanly(self):
         import requests
         from flask import Flask
 
-        service = BaseLocalService(is_debugging=False, port=0, host="127.0.0.1", ssl_context=None)
-        app = Flask(__name__)
-
-        @app.route("/ping")
-        def ping():
-            return "pong", 200
-
-        service._app = app
-        port = service.start_background()
+        svc = BaseLocalService(False, port=0, host="127.0.0.1", ssl_context=None)
+        svc._app = Flask(__name__)
+        svc._app.add_url_rule("/ping", view_func=lambda: ("pong", 200))
+        port = svc.start_background()
         try:
-            self.assertGreater(port, 0)
-            self.assertEqual(service.port, port)
+            self.assertEqual((port > 0, svc.port), (True, port))
             resp = requests.get(f"http://127.0.0.1:{port}/ping", timeout=5)
-            self.assertEqual(resp.status_code, 200)
-            self.assertEqual(resp.text, "pong")
+            self.assertEqual((resp.status_code, resp.text), (200, "pong"))
         finally:
-            service.stop()
-
-        self.assertIsNone(service._server)
-        self.assertIsNone(service._server_thread)
+            svc.stop()
+        self.assertEqual((svc._server, svc._server_thread), (None, None))
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.bind(("127.0.0.1", 0))
+            sock.listen(1)
+            busy = BaseLocalService(False, port=sock.getsockname()[1], host="127.0.0.1", ssl_context=None)
+            busy._app = Flask(__name__)
+            self.assertRaises(OSError, busy.start_background)
 
 
 class TestLambdaOutputParser(TestCase):
