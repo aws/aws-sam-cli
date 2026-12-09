@@ -9,16 +9,20 @@ import json
 import logging
 from typing import Any, Dict, List, Optional, Tuple
 
+import boto3
 import click
+from botocore.config import Config
 from botocore.exceptions import ClientError
 
+from samcli.commands.exceptions import UserException
 from samcli.lib.utils.hash import str_checksum
-from samcli.lib.utils.managed_cloudformation_stack import StackOutput, manage_stack
+from samcli.lib.utils.managed_cloudformation_stack import manage_stack
 from samcli.yamlhelper import yaml_parse
 
 LOG = logging.getLogger(__name__)
 
 CODE_BUCKET_OUTPUT_KEY = "WebFunctionCodeBucket"
+CODE_BUCKET_LOGICAL_ID = "CodeBucket"
 # Any Web Function revision in this account
 WEB_FUNCTION_REVISION_SOURCE_ARN = "arn:${AWS::Partition}:lambda:*:${AWS::AccountId}:web-function/*/revision/*"
 
@@ -43,7 +47,7 @@ def get_code_bucket_template(parent_stack_name: str) -> str:
         "AWSTemplateFormatVersion": "2010-09-09",
         "Description": f"AWS SAM CLI managed bucket for the Lambda Web Function code of stack {parent_stack_name}",
         "Resources": {
-            "CodeBucket": {
+            CODE_BUCKET_LOGICAL_ID: {
                 "Type": "AWS::S3::Bucket",
                 "Properties": {
                     # Each revision pins an object version
@@ -108,20 +112,94 @@ def manage_web_function_code_bucket(
     """Get or create a stack's code bucket stack; return the bucket name and its export name."""
     code_stack = WebFunctionCodeBucketStack(parent_stack_name)
     click.echo(f"\n\tLooking for the Lambda Web Function code bucket of stack {parent_stack_name}")
-    outputs: StackOutput = manage_stack(
-        region=region,
-        stack_name=code_stack.stack_name,
-        template_body=get_code_bucket_template(parent_stack_name),
-        profile=profile,
-    )
-    bucket_name = outputs.get(CODE_BUCKET_OUTPUT_KEY)
+    # The same client manage_stack uses: the default session, which has SAM CLI's credential cache, unless a profile
+    # is given
+    if profile:
+        cloudformation_client = boto3.Session(profile_name=profile, region_name=region).client("cloudformation")
+    else:
+        cloudformation_client = boto3.client("cloudformation", config=Config(region_name=region if region else None))
+    # Check an existing stack directly. manage_stack would reject one whose creation failed, since it has no outputs,
+    # before the check could say what to do about it
+    resolved = _resolve_existing_code_bucket(parent_stack_name, cloudformation_client)
+    if resolved is None:
+        manage_stack(
+            region=region,
+            stack_name=code_stack.stack_name,
+            template_body=get_code_bucket_template(parent_stack_name),
+            profile=profile,
+        )
+        # Check the stack manage_stack created, or found if another process created it meanwhile
+        resolved = _resolve_existing_code_bucket(parent_stack_name, cloudformation_client)
+        if resolved is None:
+            raise UserException(f"Couldn't find stack {code_stack.stack_name} after creating it.")
+    is_sam_cli_stack, bucket_name = resolved
+    if not is_sam_cli_stack:
+        raise UserException(
+            f"Stack {code_stack.stack_name} doesn't match the Lambda Web Function code bucket stack the AWS SAM CLI "
+            "creates, so the AWS SAM CLI won't upload code to it. If you didn't create this stack, find out who did. "
+            "Otherwise, delete it and deploy again."
+        )
     if not bucket_name:
-        raise click.ClickException(
-            f"Stack {code_stack.stack_name} exists but has no {CODE_BUCKET_OUTPUT_KEY} output. It was likely not "
-            "created by the AWS SAM CLI."
+        raise UserException(
+            f"Stack {code_stack.stack_name} has no Lambda Web Function code bucket, likely because creating it failed. "
+            "Delete that stack (it has no bucket to empty), then deploy again."
         )
     click.echo(f"\tLambda Web Function code bucket: {bucket_name}")
     return bucket_name, code_stack.export_name
+
+
+def _resolve_existing_code_bucket(
+    parent_stack_name: str, cloudformation_client: Any
+) -> Optional[Tuple[bool, Optional[str]]]:
+    """resolve_code_bucket, or None if the code bucket stack doesn't exist"""
+    try:
+        return resolve_code_bucket(parent_stack_name, cloudformation_client)
+    except ClientError as ex:
+        # resolve_code_bucket handles a missing resource, so this is the stack
+        if "does not exist" in str(ex):
+            return None
+        raise UserException(
+            f"Couldn't check stack {WebFunctionCodeBucketStack(parent_stack_name).stack_name} before uploading Lambda "
+            f"Web Function code to its bucket: {ex}. The AWS SAM CLI needs the cloudformation:GetTemplate and "
+            "cloudformation:DescribeStackResource permissions on it.",
+            wrapped_from=type(ex).__name__,
+        ) from ex
+
+
+def resolve_code_bucket(parent_stack_name: str, cloudformation_client: Any) -> Tuple[bool, Optional[str]]:
+    """
+    Find a stack's code bucket, checking first that the AWS SAM CLI created its code bucket stack. Return whether it
+    did and, if so, the code bucket, or None if the stack has none (its creation failed and was rolled back, say).
+
+    The code bucket stack's name is predictable and anyone who can create stacks can add its tag, so neither proves
+    the AWS SAM CLI created it. Check its template instead, and take the bucket from its CodeBucket resource rather
+    than from an output it could set to any bucket. The template has no DeletionPolicy, so nor could an existing
+    bucket have been imported into it.
+    """
+    code_stack = WebFunctionCodeBucketStack(parent_stack_name)
+    body = cloudformation_client.get_template(StackName=code_stack.stack_name, TemplateStage="Original")["TemplateBody"]
+    try:
+        template = body if isinstance(body, dict) else yaml_parse(body)
+    except Exception:  # pylint: disable=broad-except
+        template = None
+    if template != json.loads(get_code_bucket_template(parent_stack_name)):
+        LOG.debug("Stack %s doesn't have the code bucket template", code_stack.stack_name)
+        return False, None
+    try:
+        resource = cloudformation_client.describe_stack_resource(
+            StackName=code_stack.stack_name, LogicalResourceId=CODE_BUCKET_LOGICAL_ID
+        )["StackResourceDetail"]
+    except ClientError as ex:
+        if "does not exist" not in str(ex):
+            raise
+        LOG.debug("Stack %s has no %s resource", code_stack.stack_name, CODE_BUCKET_LOGICAL_ID)
+        return True, None
+    if resource.get("ResourceType") != "AWS::S3::Bucket":
+        return False, None
+    # A bucket CloudFormation deleted (in a rollback) is gone; another account could have since taken its name
+    if not resource.get("PhysicalResourceId") or resource.get("ResourceStatus") == "DELETE_COMPLETE":
+        return True, None
+    return True, resource["PhysicalResourceId"]
 
 
 RETAIN_POLICIES = ("Retain", "RetainExceptOnCreate")
@@ -243,10 +321,27 @@ def delete_web_function_code_bucket(parent_stack_name: str, cloudformation_clien
             raise
         LOG.debug("No Lambda Web Function code bucket stack found for %s", parent_stack_name)
         return CODE_BUCKET_NOT_FOUND
-    outputs = {o["OutputKey"]: o["OutputValue"] for o in stack.get("Outputs", [])}
     tags = {t["Key"]: t["Value"] for t in stack.get("Tags", [])}
     if tags.get("ManagedStackSource") != "AwsSamCli":
         LOG.debug("Stack %s was not created by the AWS SAM CLI, not deleting it", code_stack.stack_name)
+        return CODE_BUCKET_NOT_FOUND
+    # Never empty a bucket named only by the stack's outputs: the stack may not be the AWS SAM CLI's
+    try:
+        is_sam_cli_stack, bucket_name = resolve_code_bucket(parent_stack_name, cloudformation_client)
+    except ClientError as ex:
+        raise UserException(
+            f"Couldn't check Lambda Web Function code bucket stack {code_stack.stack_name}, so didn't delete it: "
+            f"{ex}. The AWS SAM CLI needs the cloudformation:GetTemplate and cloudformation:DescribeStackResource "
+            f"permissions on it. Then run sam delete --stack-name {parent_stack_name} again to delete it.",
+            wrapped_from=type(ex).__name__,
+        ) from ex
+    if not is_sam_cli_stack:
+        click.secho(
+            f"\n\tDidn't delete stack {code_stack.stack_name} or empty any bucket, because the stack doesn't match "
+            "the Lambda Web Function code bucket stack the AWS SAM CLI creates. If you didn't create it, find out "
+            "who did.",
+            fg="yellow",
+        )
         return CODE_BUCKET_NOT_FOUND
     if stack.get("EnableTerminationProtection"):
         click.secho(
@@ -264,7 +359,6 @@ def delete_web_function_code_bucket(parent_stack_name: str, cloudformation_clien
         return CODE_BUCKET_PROTECTED
 
     click.echo(f"\t- Deleting Lambda Web Function code bucket stack {code_stack.stack_name}")
-    bucket_name = outputs.get(CODE_BUCKET_OUTPUT_KEY)
     if bucket_name:
         _empty_versioned_bucket(s3_client, bucket_name)
     cloudformation_client.delete_stack(StackName=code_stack.stack_name)
