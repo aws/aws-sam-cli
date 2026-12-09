@@ -2,12 +2,17 @@
 Container for AWS Lambda Durable Functions Emulator.
 """
 
+import hashlib
+import json
 import logging
 import os
+import socket
 import time
+import uuid
 from http import HTTPStatus
 from pathlib import Path
-from typing import Optional
+from typing import Any, Dict, Iterable, List, Optional, Tuple
+from urllib.parse import urlparse
 
 import docker
 import requests
@@ -15,6 +20,7 @@ import requests
 from samcli.commands.exceptions import UserException
 from samcli.lib.build.utils import _get_host_architecture
 from samcli.lib.clients.lambda_client import DurableFunctionsClient
+from samcli.lib.providers.provider import Function
 from samcli.local.docker.container_client import ContainerClient
 from samcli.local.docker.utils import (
     get_validated_container_client,
@@ -87,13 +93,25 @@ class DurableFunctionsEmulatorContainer:
     Allow pinning to a specific emulator image tag/version
     """
     ENV_EMULATOR_IMAGE_TAG = "DURABLE_EXECUTIONS_EMULATOR_IMAGE_TAG"
+    _INLINE_CONFIG_LIMIT = 65536
+    _DATA_DIR = "/tmp/.durable-executions-local"
 
-    def __init__(self, container_client=None, existing_container=None, skip_pull_image=False):
+    def __init__(
+        self,
+        container_client=None,
+        existing_container=None,
+        skip_pull_image=False,
+        lambda_endpoint: Optional[str] = None,
+        function_configs: Optional[Dict[str, Any]] = None,
+    ):
         self._container_client_param = container_client
         self._validated_container_client: Optional[ContainerClient] = None
         self.container = existing_container
         self.lambda_client: Optional[DurableFunctionsClient] = None
         self._skip_pull_image = skip_pull_image
+        self.lambda_endpoint = lambda_endpoint
+        self._function_configs = function_configs
+        self._session_id: Optional[str] = None
 
         self.port = self._get_emulator_port()
 
@@ -136,24 +154,68 @@ class DurableFunctionsEmulatorContainer:
                     wrapped_from=create_error.__class__.__name__,
                 ) from create_error
 
-    def _is_reusable(self, container):
-        """
-        Whether a running emulator container can be attached to. Containers started by older SAM CLI
-        versions published the emulator port on every host interface and are not on NETWORK_NAME, so
-        they are replaced instead of reused.
-        """
+    @staticmethod
+    def _cmd_flag(cmd: List[str], flag: str) -> Optional[str]:
+        """Return value for ``flag`` from ``cmd``, or None."""
+        prefix = f"{flag}="
+        for idx, arg in enumerate(cmd):
+            if arg == flag and idx + 1 < len(cmd):
+                return cmd[idx + 1]
+            if isinstance(arg, str) and arg.startswith(prefix):
+                return arg[len(prefix) :]
+        return None
+
+    def _function_configs_spec(self) -> Optional[Tuple[str, Optional[str]]]:
+        """Return ``(flag_value, file_body)`` for ``--function-configs``."""
+        if self._function_configs is None:
+            return None
+        serialized = json.dumps(self._function_configs, sort_keys=True, separators=(",", ":"))
+        if len(serialized.encode("utf-8")) <= self._INLINE_CONFIG_LIMIT:
+            return serialized, None
+        digest = hashlib.sha256(serialized.encode("utf-8")).hexdigest()[:12]
+        return f"file://{self._DATA_DIR}/function-configs-{digest}.json", serialized
+
+    @staticmethod
+    def _is_endpoint_active(endpoint: Optional[str]) -> bool:
+        """Return True if a host TCP listener responds on ``endpoint``."""
+        if not endpoint:
+            return False
+        parsed = urlparse(endpoint)
+        if not parsed.hostname or not parsed.port:
+            return False
+        hosts = ["127.0.0.1", parsed.hostname] if parsed.hostname == "host.docker.internal" else [parsed.hostname]
+        for host in hosts:
+            try:
+                with socket.create_connection((host, parsed.port), timeout=0.2):
+                    return True
+            except OSError:
+                continue
+        return False
+
+    def _has_valid_network(self, container) -> bool:
+        """Whether ``container`` is attached to NETWORK_NAME and bound only to loopback."""
         attrs = container.attrs or {}
-        network_settings = attrs.get("NetworkSettings") or {}
-        networks = network_settings.get("Networks") or {}
-        # Docker reports the published ports in both places, but Finch on macOS leaves HostConfig empty and
-        # only reports them in NetworkSettings.Ports, so check both
+        net_settings = attrs.get("NetworkSettings") or {}
+        networks = net_settings.get("Networks") or {}
         host_ips = [
-            binding.get("HostIp")
-            for bindings in (network_settings.get("Ports"), (attrs.get("HostConfig") or {}).get("PortBindings"))
+            b.get("HostIp")
+            for bindings in (net_settings.get("Ports"), (attrs.get("HostConfig") or {}).get("PortBindings"))
             for port in (bindings or {}).values()
-            for binding in (port or [])
+            for b in (port or [])
         ]
         return self.NETWORK_NAME in networks and bool(host_ips) and all(ip == self._HOST_INTERFACE for ip in host_ips)
+
+    def _is_reusable(self, container) -> bool:
+        """Whether a running emulator container matches network isolation and config."""
+        if not self._has_valid_network(container):
+            return False
+        cmd = ((container.attrs or {}).get("Config") or {}).get("Cmd") or []
+        if self.lambda_endpoint is not None and self._cmd_flag(cmd, "--lambda-endpoint") != self.lambda_endpoint:
+            return False
+        spec = self._function_configs_spec()
+        if spec is not None and self._cmd_flag(cmd, "--function-configs") != spec[0]:
+            return False
+        return True
 
     def _get_port(self, external_port_env_var, override_port_env_var, default_port):
         """
@@ -210,7 +272,8 @@ class DurableFunctionsEmulatorContainer:
 
     def _get_emulator_data_dir(self):
         """Get the path to the emulator data directory."""
-        return os.path.join(os.getcwd(), self._EMULATOR_DATA_DIR_NAME)
+        base = os.path.join(os.getcwd(), self._EMULATOR_DATA_DIR_NAME)
+        return os.path.join(base, self._session_id) if self._session_id else base
 
     def _capture_emulator_logs(self):
         """Capture and save emulator container logs to file."""
@@ -301,8 +364,34 @@ class DurableFunctionsEmulatorContainer:
         os.makedirs(emulator_data_dir, exist_ok=True)
 
         volumes = {
-            to_posix_path(emulator_data_dir): {"bind": "/tmp/.durable-executions-local", "mode": "rw"},
+            to_posix_path(emulator_data_dir): {"bind": self._DATA_DIR, "mode": "rw"},
         }
+
+        command = [
+            "dex-local-runner",
+            "start-server",
+            "--host",
+            "0.0.0.0",
+            "--port",
+            str(self.port),
+            "--log-level",
+            "DEBUG",
+            "--lambda-endpoint",
+            self.lambda_endpoint or "http://host.docker.internal:3001",
+            "--store-type",
+            self._get_emulator_store_type(),
+            "--store-path",
+            f"{self._DATA_DIR}/durable-executions.db",  # this is the path within the container
+        ]
+
+        configs_spec = self._function_configs_spec()
+        if configs_spec is not None:
+            configs_arg, large_file_contents = configs_spec
+            if large_file_contents is not None:
+                filename = configs_arg.rsplit("/", 1)[-1]
+                with open(os.path.join(emulator_data_dir, filename), "w", encoding="utf-8") as fp:
+                    fp.write(large_file_contents)
+            command.extend(["--function-configs", configs_arg])
 
         self._pull_image_if_needed()
         self.get_or_create_network()
@@ -310,29 +399,14 @@ class DurableFunctionsEmulatorContainer:
         LOG.debug(f"Creating container with name={self._container_name}, port={self.port}")
         self.container = self._container_client.containers.create(
             image=self._get_emulator_image(),
-            command=[
-                "dex-local-runner",
-                "start-server",
-                "--host",
-                "0.0.0.0",
-                "--port",
-                str(self.port),
-                "--log-level",
-                "DEBUG",
-                "--lambda-endpoint",
-                "http://host.docker.internal:3001",
-                "--store-type",
-                self._get_emulator_store_type(),
-                "--store-path",
-                "/tmp/.durable-executions-local/durable-executions.db",  # this is the path within the container
-            ],
+            command=command,
             name=self._container_name,
             # Only SAM CLI on this host talks to the published port; containers use NETWORK_NAME.
             ports={f"{self.port}/tcp": (self._HOST_INTERFACE, self.port)},
             network=self.NETWORK_NAME,
             volumes=volumes,
             environment=self._get_emulator_environment(),
-            working_dir="/tmp/.durable-executions-local",
+            working_dir=self._DATA_DIR,
             extra_hosts={"host.docker.internal": "host-gateway"},
         )
 
@@ -360,27 +434,57 @@ class DurableFunctionsEmulatorContainer:
             return True
 
         try:
-            # Try to find existing container
             LOG.debug(f"Looking for existing container: {self._container_name}")
             existing_container = self._container_client.containers.get(self._container_name)
+        except Exception:
+            LOG.debug("No existing container found, creating new one")
+            existing_container = None
+
+        if existing_container is not None:
             LOG.debug(f"Found existing container {self._container_name} with status: {existing_container.status}")
 
-            if existing_container.status == "running" and self._is_reusable(existing_container):
-                LOG.debug("Reusing existing running emulator container")
-                self.container = existing_container
-                self.lambda_client = DurableFunctionsClient.create(host="localhost", port=self.port)
-                return True
-            else:
-                if existing_container.status == "running":
-                    LOG.info("Replacing durable functions emulator container started with an outdated configuration")
-                try:
-                    existing_container.stop()
-                    existing_container.remove()
-                except Exception as e:
-                    LOG.warning(f"Could not remove existing container: {e}")
-        except Exception:
-            # Container doesn't exist, proceed to create new one
-            LOG.debug("No existing container found, creating new one")
+            if existing_container.status == "running":
+                if self._is_reusable(existing_container):
+                    LOG.debug("Reusing existing running emulator container")
+                    self.container = existing_container
+                    self.lambda_client = DurableFunctionsClient.create(host="localhost", port=self.port)
+                    return True
+                # Leave another live session's isolated emulator intact only while its callback endpoint is active.
+                cmd = ((existing_container.attrs or {}).get("Config") or {}).get("Cmd") or []
+                if (
+                    self._has_valid_network(existing_container)
+                    and not os.environ.get(self.ENV_CONTAINER_NAME)
+                    and not os.environ.get(self.ENV_EMULATOR_PORT)
+                    and self._is_endpoint_active(self._cmd_flag(cmd, "--lambda-endpoint"))
+                ):
+                    old_name = self._container_name
+                    self._session_id = uuid.uuid4().hex[:8]
+                    self._container_name = f"{self._CONTAINER_NAME}-{self._session_id}"
+                    with socket.socket() as sock:
+                        sock.bind((self._HOST_INTERFACE, 0))
+                        self.port = int(sock.getsockname()[1])
+                    LOG.info(
+                        "Durable emulator %s is active in another session; starting isolated emulator %s "
+                        "(set %s=%s and %s=%s for execution commands)",
+                        old_name,
+                        self._container_name,
+                        self.ENV_CONTAINER_NAME,
+                        self._container_name,
+                        self.ENV_EMULATOR_PORT,
+                        self.port,
+                    )
+                    try:
+                        self.start()
+                    except Exception:
+                        self.stop()
+                        raise
+                    return False
+
+            try:
+                existing_container.stop()
+                existing_container.remove()
+            except Exception as e:
+                LOG.warning(f"Could not remove existing container: {e}")
 
         # Create new container
         self.start()
@@ -474,14 +578,16 @@ class DurableFunctionsEmulatorContainer:
             time.sleep(0.5)
 
         # Get logs for debugging
+        logs = ""
         try:
             logs = self.container.logs().decode("utf-8")
             LOG.error(f"Container logs: {logs}")
         except Exception:
             pass
 
+        hint = " Pull emulator image v1.5.0+ for '--function-configs' support." if "--function-configs" in logs else ""
         raise RuntimeError(
-            f"Durable Functions Emulator container failed to become ready within {timeout} seconds. "
+            f"Durable Functions Emulator container failed to become ready within {timeout} seconds.{hint} "
             "You may set the DURABLE_EXECUTIONS_EMULATOR_IMAGE_TAG env variable to a specific image "
             "to ensure that you are using a compatible version. "
             f"Check https://${self._get_emulator_image().replace('public.ecr', 'gallery.ecr')}. "
@@ -491,3 +597,24 @@ class DurableFunctionsEmulatorContainer:
             "You may check the emulator_data_dir for the durable-execution-emulator-{timestamp}.log file which "
             "contains the emulator logs. This may be useful for debugging."
         )
+
+
+def build_durable_function_configs(functions: Iterable[Function]) -> Dict[str, Any]:
+    """Build dex-local-runner ``--function-configs`` map from template functions."""
+    configs: Dict[str, Any] = {}
+    for func in functions:
+        if func.durable_config is None:
+            entry: Dict[str, Any] = {}
+        else:
+            raw = func.durable_config if isinstance(func.durable_config, dict) else {}
+            durable: Dict[str, int] = {}
+            for key in ("ExecutionTimeout", "RetentionPeriodInDays"):
+                raw_val = raw.get(key)
+                val = int(raw_val) if isinstance(raw_val, str) and raw_val.isdigit() else raw_val
+                if isinstance(val, int) and not isinstance(val, bool) and val >= 1:
+                    durable[key] = val
+            entry = {"DurableConfig": durable}
+        for key in (func.name, func.function_id, func.functionname):
+            if isinstance(key, str) and key:
+                configs[key] = entry
+    return configs

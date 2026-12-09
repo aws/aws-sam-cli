@@ -52,6 +52,7 @@ class FunctionNamePathConverter(BaseConverter):
 
 class LocalLambdaHttpService(BaseLocalService):
     INVOKE_ENDPOINT = "/2015-03-31/functions/<function_path:function_name>/invocations"
+    HANDLER_INVOKE_HEADER = "X-Dex-Handler-Invoke"
 
     def __init__(self, lambda_runner, port, host, stderr=None, ssl_context=None):
         """
@@ -245,8 +246,8 @@ class LocalLambdaHttpService(BaseLocalService):
         # Extract tenant-id from request header
         tenant_id = flask_request.headers.get("X-Amz-Tenant-Id")
 
-        # Extract durable execution name from headers
         durable_execution_name = flask_request.headers.get("X-Amz-Durable-Execution-Name")
+        handler_invoke = flask_request.headers.get(self.HANDLER_INVOKE_HEADER, "").lower() == "true"
 
         headers = {"Content-Type": "application/json"}
 
@@ -271,9 +272,10 @@ class LocalLambdaHttpService(BaseLocalService):
             "durable_execution_name": durable_execution_name,
             "tenant_id": tenant_id,
             "function": function,
+            **({"handler_invoke": True} if handler_invoke else {}),
         }
 
-        is_durable = function is not None and function.durable_config is not None
+        is_durable = function is not None and function.durable_config is not None and not handler_invoke
 
         # Non-durable EVENT invocations run fully async
         if invocation_type == EVENT and not is_durable:
@@ -323,6 +325,7 @@ class LocalLambdaHttpService(BaseLocalService):
         durable_execution_name: Optional[str],
         tenant_id: Optional[str],
         function: Optional[Function],
+        handler_invoke: bool = False,
     ) -> Tuple[Optional[Dict[str, str]], io.StringIO, io.BytesIO]:
         """
         Invokes a Lambda function and returns the result
@@ -343,9 +346,17 @@ class LocalLambdaHttpService(BaseLocalService):
             function=function,
             stdout=stdout_stream_writer,
             stderr=self.stderr,
+            **({"handler_invoke": True} if handler_invoke else {}),
         )
 
         return invoke_headers, stdout_stream_string, stdout_stream_bytes
+
+    def stop(self) -> None:
+        """Stop background HTTP server and async invocation executor."""
+        try:
+            super().stop()
+        finally:
+            self.executor.shutdown(wait=False)
 
     def _get_durable_execution_handler(self, durable_execution_arn):
         """

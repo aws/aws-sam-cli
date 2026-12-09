@@ -5,6 +5,8 @@ from unittest import TestCase
 from unittest.mock import ANY, Mock, call, patch
 from urllib.parse import quote
 
+import pytest
+from flask import request as _flask_request
 from parameterized import parameterized
 
 from samcli.commands.local.lib.exceptions import UnsupportedInlineCodeError
@@ -17,6 +19,13 @@ from samcli.local.lambda_service.local_lambda_http_service import (
     LocalLambdaHttpService,
 )
 from samcli.local.lambdafn.exceptions import DurableExecutionNotFound, FunctionNotFound
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _restore_flask_request_proxy_after_module():
+    """Restore local_lambda_http_service.request after legacy tests overwrite it globally."""
+    yield
+    local_lambda_http_service.request = _flask_request
 
 
 class TestLocalLambdaHttpService(TestCase):
@@ -1459,3 +1468,52 @@ class TestDurableArnShapeCompatibility(TestCase):
 
             self.assertEqual(response.status_code, 200)
             handler_mock.assert_called_once_with(callback_id=decoded_id)
+
+
+class TestDexHandlerInvokeRouting(TestCase):
+    def setUp(self):
+        local_lambda_http_service.request = _flask_request
+
+    @patch("samcli.local.lambda_service.local_lambda_http_service.LocalLambdaHttpService._construct_error_handling")
+    def test_handler_invoke_routing_and_background_server(self, _err):
+        import requests
+
+        df, pf = Mock(durable_config={"ExecutionTimeout": 60}), Mock(durable_config=None)
+
+        def fake_invoke(_n, _d, **kw):
+            kw["stdout"].write_str(
+                '{"Status":"SUCCEEDED","Result":"\\"ok\\""}' if kw.get("handler_invoke") else '{"p": 1}'
+            )
+            kw["stdout"].flush()
+
+        runner = Mock(
+            invoke=Mock(side_effect=fake_invoke),
+            get_function=Mock(side_effect=lambda n, tenant_id=None: {"Durable": df, "Plain": pf}[n.split(":", 1)[0]]),
+            is_debugging=Mock(return_value=False),
+        )
+        svc = LocalLambdaHttpService(lambda_runner=runner, port=0, host="127.0.0.1")
+        svc.create()
+        port = svc.start_background()
+        try:
+            u = f"http://127.0.0.1:{port}/2015-03-31/functions"
+            r1 = requests.post(
+                f"{u}/Durable/invocations", data='{"A":1}', headers={"X-Dex-Handler-Invoke": "true"}, timeout=5
+            )
+            self.assertEqual((r1.status_code, r1.text), (200, '{"Status":"SUCCEEDED","Result":"\\"ok\\""}'))
+            self.assertNotIn("X-Amz-Durable-Execution-Arn", r1.headers)
+            runner.invoke.assert_called_once_with(
+                "Durable",
+                '{"A":1}',
+                invocation_type="RequestResponse",
+                durable_execution_name=None,
+                tenant_id=None,
+                stdout=ANY,
+                stderr=None,
+                function=df,
+                handler_invoke=True,
+            )
+            r2 = requests.post(f"{u}/Plain:prod/invocations", data='{"sku":1}', timeout=5)
+            self.assertEqual((r2.status_code, r2.json()), (200, {"p": 1}))
+            self.assertNotIn("handler_invoke", runner.invoke.call_args.kwargs)
+        finally:
+            svc.stop()

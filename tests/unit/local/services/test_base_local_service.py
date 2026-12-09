@@ -77,6 +77,37 @@ class TestLocalHostRunner(TestCase):
         with self.assertRaises(NotImplementedError):
             service.create()
 
+    def test_start_background_raises_when_app_not_created(self):
+        service = BaseLocalService(is_debugging=False, port=0, host="127.0.0.1", ssl_context=None)
+
+        with self.assertRaises(RuntimeError):
+            service.start_background()
+
+    def test_start_background_serves_requests_and_stops_cleanly(self):
+        import requests
+        from flask import Flask
+
+        service = BaseLocalService(is_debugging=False, port=0, host="127.0.0.1", ssl_context=None)
+        app = Flask(__name__)
+
+        @app.route("/ping")
+        def ping():
+            return "pong", 200
+
+        service._app = app
+        port = service.start_background()
+        try:
+            self.assertGreater(port, 0)
+            self.assertEqual(service.port, port)
+            resp = requests.get(f"http://127.0.0.1:{port}/ping", timeout=5)
+            self.assertEqual(resp.status_code, 200)
+            self.assertEqual(resp.text, "pong")
+        finally:
+            service.stop()
+
+        self.assertIsNone(service._server)
+        self.assertIsNone(service._server_thread)
+
 
 class TestLambdaOutputParser(TestCase):
     @parameterized.expand(
