@@ -1983,7 +1983,7 @@ class TestInvokeContextDurableChainedInvoke(TestCase):
             tpl = os.path.join(tmpdir, "template.yaml")
             with open(tpl, "w", encoding="utf-8") as f:
                 f.write(self._TEMPLATE)
-            with InvokeContext(template_file=tpl, debug_ports=(5858,)) as ctx:
+            with InvokeContext(template_file=tpl, debug_ports=(5858,), container_host="127.0.0.1") as ctx:
                 rt = ctx.lambda_runtime
 
                 def fake_inv(c, ev, tenant_id=None, **kw):
@@ -1993,6 +1993,7 @@ class TestInvokeContextDurableChainedInvoke(TestCase):
 
                 rt.invoke = fake_inv
                 self.assertIs(rt.get_or_create_emulator_container(), emu)
+                self.assertTrue(emu.lambda_endpoint.startswith("http://host.docker.internal:"))
                 self.assertIsNone(rt._durable_lambda_service.lambda_runner.debug_context)
                 ctx._containers_mode = ContainersMode.WARM
                 warm = ctx._create_durable_lambda_http_service("127.0.0.1")

@@ -723,8 +723,6 @@ class InvokeContext:
                 runtime.configure_durable_chained_invoke(
                     function_configs_provider=lambda: build_durable_function_configs(self._function_provider.get_all()),
                     service_factory=self._create_durable_lambda_http_service,
-                    container_host=self._container_host,
-                    container_host_interface=self._container_host_interface,
                 )
         return self._lambda_runtimes[self._containers_mode]
 

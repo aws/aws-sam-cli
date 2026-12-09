@@ -2619,9 +2619,7 @@ class TestLambdaRuntime_durable_chained_invoke(TestCase):
         (rt, emu), h = self._rt(), "host.docker.internal"
         self.assertEqual(rt._durable_service_host_candidates(emu), [("172.18.0.1", "172.18.0.1"), ("127.0.0.1", h)])
         svc = Mock(start_background=Mock(side_effect=OSError("bad addr")))
-        kw = {"container_host": h, "container_host_interface": "192.0.2.10"}
-        rt.configure_durable_chained_invoke(dict, Mock(return_value=svc), **kw)
-        self.assertEqual(rt._durable_service_host_candidates(emu), [("192.0.2.10", h), ("127.0.0.1", h)])
+        rt.configure_durable_chained_invoke(dict, Mock(return_value=svc))
         self.assertIsNone(rt._start_durable_lambda_service(emu))
         self.assertEqual((svc.stop.call_count, rt._durable_lambda_service), (2, None))
 

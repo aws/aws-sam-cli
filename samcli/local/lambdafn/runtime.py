@@ -73,21 +73,15 @@ class LambdaRuntime:
         self._durable_function_configs_provider: Optional[Callable[[], Dict[str, Any]]] = None
         self._durable_lambda_service_factory: Optional[Callable[[str], Any]] = None
         self._durable_lambda_service: Optional[Any] = None
-        self._durable_container_host: Optional[str] = None
-        self._durable_container_host_interface: Optional[str] = None
         self._active_durable_containers: Set[DurableLambdaContainer] = set()
 
     def configure_durable_chained_invoke(
         self,
         function_configs_provider: Callable[[], Dict[str, Any]],
         service_factory: Callable[[str], Any],
-        container_host: Optional[str] = None,
-        container_host_interface: Optional[str] = None,
     ) -> None:
         self._durable_function_configs_provider = function_configs_provider
         self._durable_lambda_service_factory = service_factory
-        self._durable_container_host = container_host
-        self._durable_container_host_interface = container_host_interface
 
     def create(
         self,
@@ -568,16 +562,6 @@ class LambdaRuntime:
         self, emulator_container: DurableFunctionsEmulatorContainer
     ) -> List[Tuple[str, str]]:
         """Return ``(bind_host, endpoint_host)`` pairs in preference order."""
-        if self._durable_container_host and self._durable_container_host != "localhost":
-            candidates = (
-                [(self._durable_container_host_interface, self._durable_container_host)]
-                if self._durable_container_host_interface
-                else []
-            )
-            if self._durable_container_host_interface != "127.0.0.1":
-                candidates.append(("127.0.0.1", self._durable_container_host))
-            return candidates
-
         candidates = []
         if platform.system() == "Linux":
             try:

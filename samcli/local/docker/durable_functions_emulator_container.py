@@ -95,6 +95,7 @@ class DurableFunctionsEmulatorContainer:
     ENV_EMULATOR_IMAGE_TAG = "DURABLE_EXECUTIONS_EMULATOR_IMAGE_TAG"
     _INLINE_CONFIG_LIMIT = 65536
     _DATA_DIR = "/tmp/.durable-executions-local"
+    _DEFAULT_LAMBDA_ENDPOINT = "http://host.docker.internal:3001"
 
     def __init__(
         self,
@@ -377,7 +378,7 @@ class DurableFunctionsEmulatorContainer:
             "--log-level",
             "DEBUG",
             "--lambda-endpoint",
-            self.lambda_endpoint or "http://host.docker.internal:3001",
+            self.lambda_endpoint or self._DEFAULT_LAMBDA_ENDPOINT,
             "--store-type",
             self._get_emulator_store_type(),
             "--store-path",
@@ -451,11 +452,16 @@ class DurableFunctionsEmulatorContainer:
                     return True
                 # Leave another live session's isolated emulator intact only while its callback endpoint is active.
                 cmd = ((existing_container.attrs or {}).get("Config") or {}).get("Cmd") or []
+                endpoint = self._cmd_flag(cmd, "--lambda-endpoint")
+                is_legacy_default = (
+                    endpoint == self._DEFAULT_LAMBDA_ENDPOINT and self._cmd_flag(cmd, "--function-configs") is None
+                )
                 if (
                     self._has_valid_network(existing_container)
                     and not os.environ.get(self.ENV_CONTAINER_NAME)
                     and not os.environ.get(self.ENV_EMULATOR_PORT)
-                    and self._is_endpoint_active(self._cmd_flag(cmd, "--lambda-endpoint"))
+                    and not is_legacy_default
+                    and self._is_endpoint_active(endpoint)
                 ):
                     old_name = self._container_name
                     self._session_id = uuid.uuid4().hex[:8]

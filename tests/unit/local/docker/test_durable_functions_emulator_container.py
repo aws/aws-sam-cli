@@ -283,8 +283,10 @@ class TestDurableFunctionsEmulatorContainer(TestCase):
         ek = (DurableFunctionsEmulatorContainer.ENV_CONTAINER_NAME, DurableFunctionsEmulatorContainer.ENV_EMULATOR_PORT)
         env = {k: v for k, v in os.environ.items() if k not in ek}
 
-        def mk(ep):
+        def mk(ep, with_configs=False):
             cmd = ["dex-local-runner", "start-server", "--lambda-endpoint", ep]
+            if with_configs:
+                cmd.extend(["--function-configs", "{}"])
             return Mock(status="running", attrs={**REUSABLE_CONTAINER_ATTRS, "Config": {"Cmd": cmd}})
 
         with socket.socket() as ds, socket.socket() as srv:
@@ -294,18 +296,31 @@ class TestDurableFunctionsEmulatorContainer(TestCase):
             srv.bind(("127.0.0.1", 0))
             srv.listen(5)
             live_ep = f"http://host.docker.internal:{srv.getsockname()[1]}"
-            self.mock_container_client.containers.get.return_value = ex = mk(live_ep)
-            with patch.dict("os.environ", env, clear=True):
-                c, c_fail = self._mk_emu(fc={"Plain": {}}), self._mk_emu()
-                c.start, c_fail.start, c_fail.stop = Mock(), Mock(side_effect=RuntimeError("wait timeout")), Mock()
-                self.assertFalse(c.start_or_attach())
-                self.assertTrue(c._container_name.startswith("sam-durable-execution-emulator-"))
-                self.assertNotEqual(c.port, DurableFunctionsEmulatorContainer.EMULATOR_PORT)
-                self.assertEqual(
-                    c._get_emulator_data_dir(), str(Path(os.getcwd()) / ".durable-executions-local" / c._session_id)
-                )
-                self.assertRaisesRegex(RuntimeError, "wait timeout", c_fail.start_or_attach)
-            self.assertEqual((ex.stop.called, c.start.call_count, c_fail.stop.call_count), (False, 1, 1))
+            for cfg in (False, True):
+                self.mock_container_client.containers.get.return_value = ex = mk(live_ep, with_configs=cfg)
+                ctx_ep = patch.object(DurableFunctionsEmulatorContainer, "_DEFAULT_LAMBDA_ENDPOINT", live_ep)
+                with (
+                    ctx_ep if cfg else patch.dict("os.environ", {}, clear=False),
+                    patch.dict("os.environ", env, clear=True),
+                ):
+                    c, c_fail = self._mk_emu(fc={"Plain": {}}), self._mk_emu()
+                    c.start, c_fail.start, c_fail.stop = Mock(), Mock(side_effect=RuntimeError("wait timeout")), Mock()
+                    self.assertFalse(c.start_or_attach())
+                    self.assertTrue(c._container_name.startswith("sam-durable-execution-emulator-"))
+                    self.assertNotEqual(c.port, DurableFunctionsEmulatorContainer.EMULATOR_PORT)
+                    self.assertEqual(
+                        c._get_emulator_data_dir(), str(Path(os.getcwd()) / ".durable-executions-local" / c._session_id)
+                    )
+                    self.assertRaisesRegex(RuntimeError, "wait timeout", c_fail.start_or_attach)
+                self.assertEqual((ex.stop.called, c.start.call_count, c_fail.stop.call_count), (False, 1, 1))
+
+            with patch.object(DurableFunctionsEmulatorContainer, "_DEFAULT_LAMBDA_ENDPOINT", live_ep):
+                self.mock_container_client.containers.get.return_value = legacy = mk(live_ep)
+                with patch.dict("os.environ", env, clear=True):
+                    c = self._mk_emu(fc={"Plain": {}})
+                    c.start = Mock()
+                    self.assertFalse(c.start_or_attach())
+                self.assertEqual((legacy.stop.call_count, legacy.remove.call_count, c.start.call_count), (1, 1, 1))
 
         for extra, ep in [({}, dead_ep), ({ek[0]: "pinned"}, "http://other:51111")]:
             self.mock_container_client.containers.get.return_value = orphan = mk(ep)
