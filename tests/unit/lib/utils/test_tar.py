@@ -1,4 +1,6 @@
 import io
+import os
+import tempfile
 from unittest import TestCase
 import tarfile
 from unittest.mock import MagicMock, Mock, patch, call
@@ -160,6 +162,45 @@ class TestTar(TestCase):
         target = "/another/path/file"
 
         self.assertFalse(_is_within_directory(directory, target))
+
+    def test_tarfile_obj_sibling_prefix_dir_is_not_within_dir(self):
+        directory = "/a/b"
+        target = "/a/bc/x"
+
+        self.assertFalse(_is_within_directory(directory, target))
+
+    def test_tarfile_obj_nested_path_is_within_dir(self):
+        directory = "/a/b"
+        target = "/a/b/c/d/file"
+
+        self.assertTrue(_is_within_directory(directory, target))
+
+    def test_tarfile_obj_parent_traversal_is_not_within_dir(self):
+        directory = "/a/b"
+        target = os.path.join(directory, "../bc/x")
+
+        self.assertFalse(_is_within_directory(directory, target))
+
+    @patch("samcli.lib.utils.tar.os.path.commonpath")
+    def test_tarfile_obj_on_different_drive_is_not_within_dir(self, commonpath_patch):
+        commonpath_patch.side_effect = ValueError("Paths don't have the same drive")
+
+        self.assertFalse(_is_within_directory("C:\\a", "D:\\a\\x"))
+
+    def test_extract_tarfile_rejects_member_in_sibling_prefix_dir(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            unpack_dir = os.path.join(tmp, "out")
+            os.mkdir(unpack_dir)
+            buf = io.BytesIO()
+            with tarfile.open(fileobj=buf, mode="w") as archive:
+                info = tarfile.TarInfo("../outbar/x")
+                archive.addfile(info, io.BytesIO(b""))
+            buf.seek(0)
+
+            with self.assertRaises(tarfile.ExtractError):
+                extract_tarfile(file_obj=buf, unpack_dir=unpack_dir)
+
+            self.assertFalse(os.path.exists(os.path.join(tmp, "outbar")))
 
     @patch("samcli.lib.utils.tar.tarfile.open")
     @patch("samcli.lib.utils.tar.TemporaryFile")
