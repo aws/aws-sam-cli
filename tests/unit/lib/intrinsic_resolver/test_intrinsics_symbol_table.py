@@ -81,6 +81,12 @@ class TestSymbolResolution(TestCase):
         result = symbol_resolver.resolve_symbols("Test", IntrinsicResolver.REF)
         self.assertEqual(result, "")
 
+    def test_parameter_symbols_for_empty_string_override(self):
+        template = {"Resources": {}, "Parameters": {"Test": {"Default": "data"}}}
+        symbol_resolver = IntrinsicsSymbolTable(template=template, logical_id_translator={"Test": ""})
+        result = symbol_resolver.resolve_symbols("Test", IntrinsicResolver.REF)
+        self.assertEqual(result, "")
+
     def test_default_type_resolver_function(self):
         template = {"Resources": {"MyApi": {"Type": "AWS::ApiGateway::RestApi"}}}
         default_type_resolver = {"AWS::ApiGateway::RestApi": {"RootResourceId": lambda logical_id: logical_id}}
