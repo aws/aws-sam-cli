@@ -96,6 +96,11 @@ def _flatten_list(data: Union[list, tuple]) -> list:
     return flat_data
 
 
+def _to_str(value: object) -> str:
+    # CloudFormation reads a YAML true as "true", not Python's "True"
+    return str(value).lower() if isinstance(value, bool) else str(value)
+
+
 class CfnParameterOverridesType(click.ParamType):
     """
     Custom Click options type to accept values for CloudFormation template parameters. You can pass values for
@@ -223,10 +228,10 @@ class CfnParameterOverridesType(click.ParamType):
                         parameters.update(self.convert(v, param, ctx, seen_files, current_file))
                     elif isinstance(v, (list, CommentedSeq)):
                         # Join list elements into comma-separated string, strip whitespace and ignore empty entries
-                        parameters[str(k)] = ",".join(str(x).strip() for x in v if x not in (None, ""))
+                        parameters[str(k)] = ",".join(_to_str(x).strip() for x in v if x not in (None, ""))
                     else:
                         # Convert other values (numbers, booleans) to strings
-                        parameters[str(k)] = str(v)
+                        parameters[str(k)] = _to_str(v)
             elif value is None:
                 # Ignore empty list items since it means both the key and value are empty
                 continue
