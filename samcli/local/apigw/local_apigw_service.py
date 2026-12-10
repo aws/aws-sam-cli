@@ -980,7 +980,7 @@ class LocalApigwService(BaseLocalService):
         if isinstance(json_output, dict):
             body = json_output.get("body") if "statusCode" in json_output else json.dumps(json_output)
         else:
-            body = json_output
+            body = json_output if isinstance(json_output, str) or json_output is None else json.dumps(json_output)
             json_output = {}
 
         if body is None:
