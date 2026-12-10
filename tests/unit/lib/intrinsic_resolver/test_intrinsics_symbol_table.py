@@ -136,6 +136,14 @@ class TestSymbolResolution(TestCase):
         res = symbol_resolver.get_translation("Test")
         self.assertEqual(res, ["my-origin.com", "my-second-origin.com"])
 
+    @parameterized.expand([("List<AWS::EC2::Subnet::Id>",), ("List<Number>",)])
+    def test_list_type_parameter_is_a_list(self, parameter_type):
+        template = {"Parameters": {"Test": {"Type": parameter_type}}}
+
+        symbol_resolver = IntrinsicsSymbolTable(template=template, logical_id_translator={"Test": "a,b"})
+        res = symbol_resolver.get_translation("Test")
+        self.assertEqual(res, ["a", "b"])
+
     def test_basic_symbol_translation(self):
         symbol_resolver = IntrinsicsSymbolTable(template={}, logical_id_translator={"item": "test"})
         res = symbol_resolver.get_translation("item")

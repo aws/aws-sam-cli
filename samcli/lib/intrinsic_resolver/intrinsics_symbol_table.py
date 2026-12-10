@@ -83,6 +83,7 @@ class IntrinsicsSymbolTable:
     CFN_LAMBDA_FUNCTION_NAME = "FunctionName"
 
     COMMA_DELIMITED_LIST = "CommaDelimitedList"
+    LIST_TYPE_PREFIX = "List<"
 
     def __init__(
         self, template=None, logical_id_translator=None, default_type_resolver=None, common_attribute_resolver=None
@@ -335,12 +336,10 @@ class IntrinsicsSymbolTable:
         if any(isinstance(logical_id_item, object_type) for object_type in [str, list, bool, int]):
             if resource_attributes not in (IntrinsicResolver.REF, ""):
                 return None
-            parameter_info = self._parameters.get(logical_id)
-            if (
-                parameter_info
-                and parameter_info.get(IntrinsicsSymbolTable.CFN_RESOURCE_TYPE)
-                == IntrinsicsSymbolTable.COMMA_DELIMITED_LIST
-                and isinstance(logical_id_item, str)
+            parameter_type = (self._parameters.get(logical_id) or {}).get(IntrinsicsSymbolTable.CFN_RESOURCE_TYPE, "")
+            if isinstance(logical_id_item, str) and (
+                parameter_type == IntrinsicsSymbolTable.COMMA_DELIMITED_LIST
+                or parameter_type.startswith(IntrinsicsSymbolTable.LIST_TYPE_PREFIX)
             ):
                 # If the reference is a comma-delimited list represented as a string,
                 # return the reference as a list of items instead
