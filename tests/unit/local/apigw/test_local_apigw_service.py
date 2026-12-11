@@ -1191,6 +1191,55 @@ class TestApiGatewayService(TestCase):
         call_args = invoke_mock.call_args
         self.assertEqual(call_args[0][2], tenant_id)
 
+    @parameterized.expand([(Route.HTTP, "https://example.com"), (Route.API, None)])
+    @patch.object(LocalApigwService, "_generate_lambda_authorizer_event")
+    @patch.object(LocalApigwService, "_generate_lambda_event")
+    @patch.object(LocalApigwService, "_valid_identity_sources")
+    @patch.object(LocalApigwService, "_invoke_parse_lambda_authorizer")
+    @patch.object(EventTracker, "track_event")
+    def test_lambda_authorizer_denied_response_cors_headers(
+        self,
+        event_type,
+        expected_origin,
+        track_mock,
+        invoke_auth_mock,
+        valid_id_mock,
+        lambda_event_mock,
+        auth_event_mock,
+    ):
+        valid_id_mock.return_value = True
+        invoke_auth_mock.side_effect = AuthorizerUnauthorizedRequest("msg")
+
+        route = Route(methods=["GET"], function_name="fn", path="/", event_type=event_type)
+        route.authorizer_object = LambdaAuthorizer(Mock(), Mock(), "auth_lambda", [], Mock(), Mock(), Mock())
+
+        api = Api(routes=[route])
+        api.cors = Cors(allow_origin="https://example.com", allow_methods="GET")
+        service = LocalApigwService(api, self.lambda_runner, port=3000, host="127.0.0.1", stderr=self.stderr)
+        service._get_current_route = MagicMock(return_value=route)
+
+        with flask.Flask("test_app").test_request_context("/", headers={"Origin": "https://example.com"}):
+            response = service._request_handler()
+
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.headers.get("Access-Control-Allow-Origin"), expected_origin)
+
+    @patch.object(LocalApigwService, "_valid_identity_sources", return_value=False)
+    def test_missing_identity_source_response_includes_cors_headers(self, valid_id_mock):
+        route = Route(methods=["GET"], function_name="fn", path="/", event_type=Route.HTTP)
+        route.authorizer_object = LambdaAuthorizer(Mock(), Mock(), "auth_lambda", [], Mock(), Mock(), Mock())
+
+        api = Api(routes=[route])
+        api.cors = Cors(allow_origin="https://example.com", allow_methods="GET")
+        service = LocalApigwService(api, self.lambda_runner, port=3000, host="127.0.0.1", stderr=self.stderr)
+        service._get_current_route = MagicMock(return_value=route)
+
+        with flask.Flask("test_app").test_request_context("/", headers={"Origin": "https://example.com"}):
+            response = service._request_handler()
+
+        self.assertEqual(response.status_code, 401)
+        self.assertEqual(response.headers["Access-Control-Allow-Origin"], "https://example.com")
+
 
 class TestApiGatewayModel(TestCase):
     def setUp(self):
