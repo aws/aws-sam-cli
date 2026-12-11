@@ -40,6 +40,34 @@ class TestValidate(TestCase):
         # Should not throw an exception
         validator.get_translated_template_if_valid()
 
+    @parameterized.expand(
+        [
+            ("omitted", {}, False),
+            ("null", {"Properties": None}, False),
+            ("null_with_function_globals", {"Properties": None}, True),
+        ]
+    )
+    def test_valid_web_function_without_properties(self, _name, resource_properties, with_function_globals):
+        template = {
+            "Transform": "AWS::Serverless-2016-10-31",
+            "Globals": {"WebFunction": {"Runtime": "nodejs24.x", "AuthType": "IamAuth"}},
+            "Resources": {"WebFunction": {"Type": "AWS::Serverless::WebFunction", **resource_properties}},
+        }
+        if with_function_globals:
+            template["Globals"]["Function"] = {"Timeout": 10}
+            template["Resources"]["Function"] = {
+                "Type": "AWS::Serverless::Function",
+                "Properties": {"Handler": "index.handler", "Runtime": "nodejs24.x"},
+            }
+
+        managed_policy_loader = Mock()
+        managed_policy_loader.load.return_value = {}
+        validator = SamTemplateValidator(template, managed_policy_loader, region="us-east-1")
+
+        translated = yamlhelper.yaml_parse(validator.get_translated_template_if_valid())
+
+        self.assertEqual(translated["Resources"]["WebFunction"]["Type"], "AWS::Lambda::WebFunction")
+
     def test_invalid_template(self):
         template = {
             "AWSTemplateFormatVersion": "2010-09-09",

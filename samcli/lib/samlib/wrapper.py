@@ -27,7 +27,9 @@ from samcli.commands.validate.lib.exceptions import InvalidSamDocumentException
 from samcli.lib.cfn_language_extensions.models import (
     DynamicArtifactProperty,
 )
+from samcli.lib.cfn_language_extensions.utils import iter_regular_resources
 from samcli.lib.samlib.local_uri_plugin import SupportLocalUriPlugin
+from samcli.lib.utils.resources import ensure_web_function_properties
 
 LOG = logging.getLogger(__name__)
 
@@ -153,6 +155,8 @@ class _SamParserReimplemented:
 
     def parse(self, sam_template, sam_plugins):
         self._validate(sam_template)
+        for _, resource in iter_regular_resources(sam_template):
+            ensure_web_function_properties(resource)
         sam_plugins.act(LifeCycleEvents.before_transform_template, sam_template)
         macro_resolver = ResourceTypeResolver(sam_resources)
         document_errors = []
