@@ -1191,6 +1191,82 @@ class TestResolveTemplate(TestCase):
         self.assertIn("NewName", processed_template["Resources"])
         self.assertNotIn("OldName", processed_template["Resources"])
 
+    @parameterized.expand(["api_before_function", "function_before_api"])
+    @patch.dict("os.environ", {"AWS_REGION": ""}, clear=False)
+    def test_getatt_arn_resolves_when_function_name_uses_intrinsic(self, order):
+        # Regression test for https://github.com/aws/aws-sam-cli/issues/7483
+        api_resource = {
+            "Type": "AWS::Serverless::Api",
+            "Properties": {
+                "Auth": {
+                    "Authorizers": {
+                        "MyLambdaAuthorizer": {
+                            "FunctionPayloadType": "REQUEST",
+                            "FunctionArn": {"Fn::GetAtt": ["MyAuthFunction", "Arn"]},
+                        }
+                    }
+                }
+            },
+        }
+        func_resource = {
+            "Type": "AWS::Serverless::Function",
+            "Properties": {
+                "FunctionName": {"Fn::Sub": "MyAuthFunction-${StageName}"},
+                "Handler": "index.handler",
+                "Runtime": "python3.13",
+            },
+        }
+        resources = (
+            OrderedDict([("MyApi", api_resource), ("MyAuthFunction", func_resource)])
+            if order == "api_before_function"
+            else OrderedDict([("MyAuthFunction", func_resource), ("MyApi", api_resource)])
+        )
+        template = {
+            "Parameters": {"StageName": {"Type": "String", "Default": "dev"}},
+            "Resources": resources,
+        }
+
+        symbol_resolver = IntrinsicsSymbolTable(template=template, logical_id_translator={"StageName": "dev"})
+        resolver = IntrinsicResolver(template=template, symbol_resolver=symbol_resolver)
+        processed = resolver.resolve_template(ignore_errors=True)
+
+        self.assertEqual(
+            processed["Resources"]["MyApi"]["Properties"]["Auth"]["Authorizers"]["MyLambdaAuthorizer"]["FunctionArn"],
+            "arn:aws:lambda:us-east-1:123456789012:function:MyAuthFunction-dev",
+        )
+
+    @patch.dict("os.environ", {"AWS_REGION": ""}, clear=False)
+    def test_getatt_arn_leaves_unresolvable_function_name_intact(self):
+        template = {
+            "Resources": {
+                "MyAuthFunction": {
+                    "Type": "AWS::Serverless::Function",
+                    "Properties": {"FunctionName": {"Fn::ImportValue": "ExternalFunctionName"}},
+                },
+                "MyApi": {
+                    "Type": "AWS::Serverless::Api",
+                    "Properties": {
+                        "Auth": {
+                            "Authorizers": {
+                                "MyLambdaAuthorizer": {
+                                    "FunctionArn": {"Fn::GetAtt": ["MyAuthFunction", "Arn"]},
+                                }
+                            }
+                        }
+                    },
+                },
+            }
+        }
+
+        symbol_resolver = IntrinsicsSymbolTable(template=template)
+        resolver = IntrinsicResolver(template=template, symbol_resolver=symbol_resolver)
+        processed = resolver.resolve_template(ignore_errors=True)
+
+        self.assertEqual(
+            processed["Resources"]["MyApi"]["Properties"]["Auth"]["Authorizers"]["MyLambdaAuthorizer"]["FunctionArn"],
+            {"Fn::GetAtt": ["MyAuthFunction", "Arn"]},
+        )
+
     def load_test_data(self, template_path):
         integration_path = str(Path(__file__).resolve().parents[0].joinpath("test_data", template_path))
         with open(integration_path) as f:

@@ -167,6 +167,40 @@ class TestSymbolResolution(TestCase):
         res = IntrinsicsSymbolTable(template=template).arn_resolver("LambdaFunction", service_name="lambda")
         self.assertEqual(res, "arn:aws:lambda:us-east-1:123456789012:function:function-name-override")
 
+    @parameterized.expand(
+        [
+            ("Fn::Sub", {"Fn::Sub": "MyAuthFunction-${StageName}"}, "MyAuthFunction-dev"),
+            ("Ref", {"Ref": "StageName"}, "dev"),
+            ("Fn::Join", {"Fn::Join": ["-", ["auth", {"Ref": "StageName"}]]}, "auth-dev"),
+            ("AWS::NoValue", {"Ref": "AWS::NoValue"}, "MyAuthFunction"),
+        ]
+    )
+    @patch.dict("os.environ", {"AWS_REGION": ""}, clear=False)
+    def test_arn_resolver_lambda_with_intrinsic_function_name(self, _, function_name, expected_name):
+        template = {
+            "Parameters": {"StageName": {"Type": "String", "Default": "dev"}},
+            "Resources": {
+                "MyAuthFunction": {
+                    "Type": "AWS::Serverless::Function",
+                    "Properties": {"FunctionName": function_name},
+                }
+            },
+        }
+        res = IntrinsicsSymbolTable(template=template).arn_resolver("MyAuthFunction", service_name="lambda")
+        self.assertEqual(res, f"arn:aws:lambda:us-east-1:123456789012:function:{expected_name}")
+
+    def test_arn_resolver_lambda_with_circular_function_name(self):
+        template = {
+            "Resources": {
+                "MyAuthFunction": {
+                    "Type": "AWS::Serverless::Function",
+                    "Properties": {"FunctionName": {"Fn::GetAtt": ["MyAuthFunction", "Arn"]}},
+                }
+            }
+        }
+        with self.assertRaises(InvalidSymbolException):
+            IntrinsicsSymbolTable(template=template).arn_resolver("MyAuthFunction", service_name="lambda")
+
     def test_resolver_ignore_errors(self):
         resolver = IntrinsicsSymbolTable()
         res = resolver.resolve_symbols("UNKNOWN", "SOME UNKNOWN RESOURCE PROPERTY", ignore_errors=True)
