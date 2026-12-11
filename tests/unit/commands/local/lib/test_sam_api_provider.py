@@ -2268,6 +2268,8 @@ class TestSamApiRestApiPathValidation(TestCase):
             ("/items/a,b",),
             ("/api/{version}/under_score/{proxy+}",),
             ("/trailing/slash/",),
+            ("/a//b",),
+            ("/{a-b}",),
         ]
     )
     def test_valid_rest_api_path(self, path):
