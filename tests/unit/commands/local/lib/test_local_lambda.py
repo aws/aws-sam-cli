@@ -1212,3 +1212,13 @@ class TestLocalLambda_tenant_id_validation(TestCase):
             self.local_lambda.invoke("functionname", "{}", tenant_id="customer-123")
         except click.ClickException:
             self.fail("invoke() raised ClickException unexpectedly")
+
+    @patch("samcli.commands.local.lib.local_lambda.validate_architecture_runtime")
+    def test_invoke_forwards_handler_invoke_only_when_true(self, _mock_validate_arch):
+        fn = Mock(functionname="DurableChild", metadata=None, tenancy_config=None)
+        runtime_mock, invoke_config = Mock(), Mock()
+        runner = LocalLambdaRunner(runtime_mock, self.function_provider_mock, cwd="cwd", real_path="real_path")
+        runner.get_invoke_config = Mock(return_value=invoke_config)
+        runner.invoke("DurableChild", '{"payload": 1}', function=fn, handler_invoke=True)
+        self.assertEqual(runtime_mock.invoke.call_args.args, (invoke_config, '{"payload": 1}', None))
+        self.assertTrue(runtime_mock.invoke.call_args.kwargs["handler_invoke"])

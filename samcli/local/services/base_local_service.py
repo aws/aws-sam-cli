@@ -4,9 +4,11 @@ import io
 import json
 import logging
 import signal
+import threading
 from typing import Dict, Optional, Tuple, Union
 
 from flask import Response
+from werkzeug.serving import BaseWSGIServer, make_server
 
 from samcli.local.docker.exceptions import ProcessSigTermException
 
@@ -34,6 +36,8 @@ class BaseLocalService:
         self.host = host
         self.ssl_context = ssl_context
         self._app = None
+        self._server: Optional[BaseWSGIServer] = None
+        self._server_thread: Optional[threading.Thread] = None
 
     def create(self):
         """
@@ -77,6 +81,33 @@ class BaseLocalService:
         signal.signal(signal.SIGTERM, interrupt_handler)
 
         self._app.run(threaded=multi_threaded, host=self.host, port=self.port, ssl_context=self.ssl_context)
+
+    def start_background(self) -> int:
+        """Start the WSGI app in a daemon thread on ``port`` and return the bound port."""
+        if not self._app:
+            raise RuntimeError("The application must be created before running")
+
+        try:
+            self._server = make_server(self.host, self.port, self._app, threaded=True, ssl_context=self.ssl_context)
+        except SystemExit as ex:
+            raise OSError(f"Failed to bind local service on {self.host}:{self.port} (exit code {ex.code})") from ex
+        port = int(self._server.server_port)
+        self.port = port
+        self._server_thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+        self._server_thread.start()
+        return port
+
+    def stop(self) -> None:
+        """Stop the background WSGI server if running."""
+        if self._server is not None:
+            try:
+                self._server.shutdown()
+            finally:
+                self._server.server_close()
+                self._server = None
+        if self._server_thread is not None:
+            self._server_thread.join(timeout=2)
+            self._server_thread = None
 
     @staticmethod
     def service_response(body: str, headers: Dict[str, str], status_code: int) -> Response:

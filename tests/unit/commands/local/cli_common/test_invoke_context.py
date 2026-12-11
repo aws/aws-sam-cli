@@ -1957,3 +1957,57 @@ class TestInvokeContextLanguageExtensions:
 
     def test_explicit_true(self):
         assert self._ctx(language_extensions=True).language_extensions_enabled is True
+
+
+class TestInvokeContextDurableChainedInvoke(TestCase):
+    _TEMPLATE = (
+        "AWSTemplateFormatVersion: '2010-09-09'\nTransform: AWS::Serverless-2016-10-31\nResources:\n"
+        "  Parent: {Type: 'AWS::Serverless::Function', Properties: {CodeUri: ., Handler: a.p, Runtime: python3.13, DurableConfig: {ExecutionTimeout: 120}}}\n"
+        "  DurableChild: {Type: 'AWS::Serverless::Function', Properties: {CodeUri: ., Handler: a.d, Runtime: python3.13, DurableConfig: {ExecutionTimeout: 60, RetentionPeriodInDays: 3}}}\n"
+        "  PlainChild: {Type: 'AWS::Serverless::Function', Properties: {CodeUri: ., Handler: a.c, Runtime: python3.13}}\n"
+    )
+
+    @patch("samcli.local.lambdafn.runtime.LambdaFunctionObserver")
+    @patch("samcli.local.lambdafn.runtime.platform.system", return_value="Darwin")
+    @patch("samcli.local.lambdafn.runtime.DurableFunctionsEmulatorContainer")
+    @patch("samcli.commands.local.cli_common.invoke_context.InvokeContext._get_container_manager")
+    @patch("samcli.commands.local.cli_common.invoke_context.InvokeContext._add_account_id_to_global")
+    def test_invoke_context_wires_configs_and_serves_chained_invoke(self, _acct, m_cm, m_emu, _s, _o):
+        import json
+
+        import requests
+
+        m_cm.return_value, emu = Mock(skip_pull_image=True), m_emu.return_value
+        emu._is_external_emulator.return_value = False
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tpl = os.path.join(tmpdir, "template.yaml")
+            with open(tpl, "w", encoding="utf-8") as f:
+                f.write(self._TEMPLATE)
+            with InvokeContext(template_file=tpl, debug_ports=(5858,), container_host="127.0.0.1") as ctx:
+                rt = ctx.lambda_runtime
+
+                def fake_inv(c, ev, tenant_id=None, **kw):
+                    out = {"Status": "SUCCEEDED", "Result": f'"{c.name}"'}
+                    kw["stdout"].write_str(json.dumps(out if kw.get("handler_invoke") else {"t": c.name}))
+                    kw["stdout"].flush()
+
+                rt.invoke = fake_inv
+                self.assertIs(rt.get_or_create_emulator_container(), emu)
+                self.assertTrue(emu.lambda_endpoint.startswith("http://host.docker.internal:"))
+                self.assertIsNone(rt._durable_lambda_service.lambda_runner.debug_context)
+                ctx._containers_mode = ContainersMode.WARM
+                warm = ctx._create_durable_lambda_http_service("127.0.0.1")
+                self.assertIs(warm.lambda_runner.debug_context, ctx._debug_context)
+                warm.stop()
+                ctx._containers_mode = ContainersMode.COLD
+                cfgs = m_emu.call_args.kwargs["function_configs"]
+                self.assertEqual(cfgs["Parent"], {"DurableConfig": {"ExecutionTimeout": 120}})
+                self.assertEqual(cfgs["PlainChild"], {})
+                base = f"http://127.0.0.1:{rt._durable_lambda_service.port}/2015-03-31/functions"
+                r1 = requests.post(
+                    f"{base}/DurableChild/invocations", data="{}", headers={"X-Dex-Handler-Invoke": "true"}, timeout=5
+                )
+                r2 = requests.post(f"{base}/PlainChild/invocations", data="{}", timeout=5)
+                self.assertEqual(r1.json(), {"Status": "SUCCEEDED", "Result": '"DurableChild"'})
+                self.assertEqual(r2.json(), {"t": "PlainChild"})
+            self.assertIsNone(rt._durable_lambda_service)

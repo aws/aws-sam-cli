@@ -40,6 +40,8 @@ class DurableLambdaContainer(LambdaContainer):
 
         # Name the emulator reaches this container by on the emulator's network, set on create
         self._network_host: Optional[str] = None
+        self.is_cleaned_up = False
+        self._cleanup_lock = threading.Lock()
 
         self._update_lambda_environment_with_emulator_endpoint(kwargs)
         super().__init__(*args, **kwargs)
@@ -118,11 +120,27 @@ class DurableLambdaContainer(LambdaContainer):
         start_timer=None,
         durable_execution_name=None,
         invocation_type="RequestResponse",
+        handler_invoke=False,
+        tenant_id=None,
     ):
         """
         Override to handle durable execution flow.
         Returns headers dict with execution ARN for durable functions.
         """
+        if handler_invoke:
+            try:
+                return LambdaContainer.wait_for_result(
+                    self,
+                    full_path=full_path,
+                    event=event,
+                    stdout=stdout,
+                    stderr=stderr,
+                    start_timer=start_timer,
+                    tenant_id=tenant_id,
+                )
+            finally:
+                self._cleanup_if_needed()
+
         self.emulator_container.start_or_attach()
         self.start()
 
@@ -256,16 +274,24 @@ class DurableLambdaContainer(LambdaContainer):
 
         return execution_details
 
+    def force_stop(self):
+        """Force-stop and delete the container, bypassing no-op stop()/delete() overrides."""
+        with self._cleanup_lock:
+            if self.is_cleaned_up:
+                return
+            try:
+                self._stop()
+                self._delete()
+                self.is_cleaned_up = True
+            except Exception as e:
+                LOG.error("Error stopping/deleting lambda container: %s", e)
+
     def _cleanup_if_needed(self):
         """
         Clean up container if not in warm runtime mode.
         """
         if not self._is_warm_runtime:
-            try:
-                self._stop()
-                self._delete()
-            except Exception as e:
-                LOG.error("Error stopping/deleting lambda container: %s", e)
+            self.force_stop()
 
     def stop(self):
         """Override to prevent cleanup during normal invoke flow."""

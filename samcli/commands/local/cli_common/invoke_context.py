@@ -29,9 +29,11 @@ from samcli.lib.utils.boto_utils import get_boto_client_provider_with_config
 from samcli.lib.utils.packagetype import ZIP
 from samcli.lib.utils.stream_writer import StreamWriter
 from samcli.local.docker.container_client import ContainerClient
+from samcli.local.docker.durable_functions_emulator_container import build_durable_function_configs
 from samcli.local.docker.exceptions import ContainerNotStartableException, PortAlreadyInUse
 from samcli.local.docker.lambda_image import LambdaImage
 from samcli.local.docker.manager import ContainerManager
+from samcli.local.lambda_service.local_lambda_http_service import LocalLambdaHttpService
 from samcli.local.lambdafn.exceptions import FunctionNotFound
 from samcli.local.lambdafn.runtime import LambdaRuntime, WarmLambdaRuntime
 from samcli.local.layers.layer_downloader import LayerDownloader
@@ -354,16 +356,16 @@ class InvokeContext:
         Cleanup any necessary opened resources
         """
 
-        if self._log_file_handle:
-            self._log_file_handle.close()
-            self._log_file_handle = None
-
         if self._containers_mode == ContainersMode.WARM:
             self._clean_running_containers_and_related_resources()
 
-        # Clean up durable execution resources if lambda runtime was initialized
+        # Clean up durable execution resources (including callback HTTP server) before closing log file
         if self._lambda_runtimes:
             self.lambda_runtime.clean_runtime_containers()
+
+        if self._log_file_handle:
+            self._log_file_handle.close()
+            self._log_file_handle = None
 
     def _initialize_all_functions_containers(self) -> List[str]:
         """
@@ -717,7 +719,45 @@ class InvokeContext:
                     no_mem_limit=self._no_mem_limit,
                 ),
             }
+            for runtime in self._lambda_runtimes.values():
+                runtime.configure_durable_chained_invoke(
+                    function_configs_provider=lambda: build_durable_function_configs(self._function_provider.get_all()),
+                    service_factory=self._create_durable_lambda_http_service,
+                )
         return self._lambda_runtimes[self._containers_mode]
+
+    def _create_durable_lambda_http_service(self, bind_host: str) -> LocalLambdaHttpService:
+        """Create an unstarted LocalLambdaHttpService on an ephemeral port for emulator callbacks."""
+        # Preserve debug_context in WARM mode so --debug-function is not reloaded without debugger;
+        # omit it in COLD mode so child invokes do not contend on the blocked parent's debug port.
+        debug_context = self._debug_context if self._containers_mode == ContainersMode.WARM else None
+        service = LocalLambdaHttpService(
+            lambda_runner=self._create_local_lambda_runner(debug_context=debug_context),
+            port=0,
+            host=bind_host,
+            stderr=self.stderr,
+        )
+        service.create()
+        return service
+
+    def _create_local_lambda_runner(self, debug_context: Optional[DebugContext]) -> LocalLambdaRunner:
+        """Create a LocalLambdaRunner configured from this InvokeContext."""
+        real_path = str(os.path.dirname(os.path.abspath(self._template_file)))
+
+        return LocalLambdaRunner(
+            local_runtime=self.lambda_runtime,
+            function_provider=self._function_provider,
+            cwd=self.get_cwd(),
+            real_path=real_path,
+            aws_profile=self._aws_profile,
+            aws_region=self._aws_region,
+            env_vars_values=self._env_vars_value,
+            debug_context=debug_context,
+            container_host=self._container_host,
+            container_host_interface=self._container_host_interface,
+            extra_hosts=self._extra_hosts,
+            container_dns=self._container_dns,
+        )
 
     @property
     def local_lambda_runner(self) -> LocalLambdaRunner:
@@ -730,22 +770,7 @@ class InvokeContext:
         if self._local_lambda_runner:
             return self._local_lambda_runner
 
-        real_path = str(os.path.dirname(os.path.abspath(self._template_file)))
-
-        self._local_lambda_runner = LocalLambdaRunner(
-            local_runtime=self.lambda_runtime,
-            function_provider=self._function_provider,
-            cwd=self.get_cwd(),
-            real_path=real_path,
-            aws_profile=self._aws_profile,
-            aws_region=self._aws_region,
-            env_vars_values=self._env_vars_value,
-            debug_context=self._debug_context,
-            container_host=self._container_host,
-            container_host_interface=self._container_host_interface,
-            extra_hosts=self._extra_hosts,
-            container_dns=self._container_dns,
-        )
+        self._local_lambda_runner = self._create_local_lambda_runner(debug_context=self._debug_context)
         return self._local_lambda_runner
 
     @property

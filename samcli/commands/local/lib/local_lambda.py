@@ -186,6 +186,7 @@ class LocalLambdaRunner:
         invocation_type: str = "RequestResponse",
         durable_execution_name: Optional[str] = None,
         function: Optional[Function] = None,
+        handler_invoke: bool = False,
     ) -> Optional[Dict[str, str]]:
         """
         Find the Lambda function with given name and invoke it. Pass the given event to the function and return
@@ -249,6 +250,7 @@ class LocalLambdaRunner:
                 container_host_interface=self.container_host_interface,
                 extra_hosts=self.extra_hosts,
                 container_dns=self.container_dns,
+                **({"handler_invoke": True} if handler_invoke else {}),
             )
         except ContainerResponseException:
             # NOTE(sriram-mv): This should still result in a exit code zero to avoid regressions.

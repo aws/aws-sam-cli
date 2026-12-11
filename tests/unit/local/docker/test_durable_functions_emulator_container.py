@@ -274,6 +274,62 @@ class TestDurableFunctionsEmulatorContainer(TestCase):
         existing.remove.assert_called_once()
         container.start.assert_called_once()
 
+    def _mk_emu(self, ep="http://host.docker.internal:52222", fc=None):
+        return DurableFunctionsEmulatorContainer(self.mock_container_client, lambda_endpoint=ep, function_configs=fc)
+
+    def test_start_or_attach_isolates_and_replaces_mismatched_emulators(self):
+        import socket
+
+        ek = (DurableFunctionsEmulatorContainer.ENV_CONTAINER_NAME, DurableFunctionsEmulatorContainer.ENV_EMULATOR_PORT)
+        env = {k: v for k, v in os.environ.items() if k not in ek}
+
+        def mk(ep, with_configs=False):
+            cmd = ["dex-local-runner", "start-server", "--lambda-endpoint", ep]
+            if with_configs:
+                cmd.extend(["--function-configs", "{}"])
+            return Mock(status="running", attrs={**REUSABLE_CONTAINER_ATTRS, "Config": {"Cmd": cmd}})
+
+        with socket.socket() as ds, socket.socket() as srv:
+            ds.bind(("127.0.0.1", 0))
+            dead_ep = f"http://host.docker.internal:{ds.getsockname()[1]}"
+            ds.close()
+            srv.bind(("127.0.0.1", 0))
+            srv.listen(5)
+            live_ep = f"http://host.docker.internal:{srv.getsockname()[1]}"
+            for cfg in (False, True):
+                self.mock_container_client.containers.get.return_value = ex = mk(live_ep, with_configs=cfg)
+                ctx_ep = patch.object(DurableFunctionsEmulatorContainer, "_DEFAULT_LAMBDA_ENDPOINT", live_ep)
+                with (
+                    ctx_ep if cfg else patch.dict("os.environ", {}, clear=False),
+                    patch.dict("os.environ", env, clear=True),
+                ):
+                    c, c_fail = self._mk_emu(fc={"Plain": {}}), self._mk_emu()
+                    c.start, c_fail.start, c_fail.stop = Mock(), Mock(side_effect=RuntimeError("wait timeout")), Mock()
+                    self.assertFalse(c.start_or_attach())
+                    self.assertTrue(c._container_name.startswith("sam-durable-execution-emulator-"))
+                    self.assertNotEqual(c.port, DurableFunctionsEmulatorContainer.EMULATOR_PORT)
+                    self.assertEqual(
+                        c._get_emulator_data_dir(), str(Path(os.getcwd()) / ".durable-executions-local" / c._session_id)
+                    )
+                    self.assertRaisesRegex(RuntimeError, "wait timeout", c_fail.start_or_attach)
+                self.assertEqual((ex.stop.called, c.start.call_count, c_fail.stop.call_count), (False, 1, 1))
+
+            with patch.object(DurableFunctionsEmulatorContainer, "_DEFAULT_LAMBDA_ENDPOINT", live_ep):
+                self.mock_container_client.containers.get.return_value = legacy = mk(live_ep)
+                with patch.dict("os.environ", env, clear=True):
+                    c = self._mk_emu(fc={"Plain": {}})
+                    c.start = Mock()
+                    self.assertFalse(c.start_or_attach())
+                self.assertEqual((legacy.stop.call_count, legacy.remove.call_count, c.start.call_count), (1, 1, 1))
+
+        for extra, ep in [({}, dead_ep), ({ek[0]: "pinned"}, "http://other:51111")]:
+            self.mock_container_client.containers.get.return_value = orphan = mk(ep)
+            with patch.dict("os.environ", {**env, **extra}, clear=True):
+                c = self._mk_emu(fc={"Plain": {}})
+                c.start = Mock()
+                self.assertFalse(c.start_or_attach())
+            self.assertEqual((orphan.stop.call_count, orphan.remove.call_count, c.start.call_count), (1, 1, 1))
+
     def test_get_or_create_network_returns_existing_network(self):
         network = self._create_container().get_or_create_network()
 
@@ -851,3 +907,65 @@ class TestDurableFunctionsEmulatorContainer(TestCase):
 
         self.assertTrue(any("Skipping pulling new emulator image" in msg for msg in log.output))
         self.mock_container_client.pull_image_and_wait.assert_not_called()
+
+    @patch("samcli.local.docker.durable_functions_emulator_container.is_image_current", return_value=True)
+    @patch("os.getcwd")
+    def test_create_container_wires_inline_and_file_function_configs(self, mock_getcwd, _current):
+        import json
+        import tempfile
+
+        ep = "http://host.docker.internal:54321"
+        inline = {"P": {"DurableConfig": {"ExecutionTimeout": 60, "RetentionPeriodInDays": 7}}, "Plain": {}}
+        large = {f"Function_{i:04d}_with_long_name": {} for i in range(2000)}
+        with tempfile.TemporaryDirectory() as tmpdir:
+            mock_getcwd.return_value = tmpdir
+            self.mock_container_client.images.get.return_value = Mock()
+            for fc, is_file in [(inline, False), (large, True)]:
+                c = self._mk_emu(ep, fc)
+                c._wait_for_ready = Mock()
+                c.start()
+                cmd = self.mock_container_client.containers.create.call_args.kwargs["command"]
+                self.assertEqual(cmd[cmd.index("--lambda-endpoint") + 1], ep)
+                val = cmd[cmd.index("--function-configs") + 1]
+                cfg_path = Path(tmpdir, ".durable-executions-local", val.rsplit("/", 1)[-1])
+                self.assertEqual(json.loads(cfg_path.read_text("utf-8") if is_file else val), fc)
+                if is_file:
+                    self.assertTrue(val.startswith("file:///tmp/.durable-executions-local/function-configs-"))
+
+    def test_is_reusable_checks_lambda_endpoint_and_function_configs(self):
+        ep, base = "http://host.docker.internal:54321", ["dex-local-runner", "start-server"]
+        cmd = [*base, "--lambda-endpoint", ep, "--function-configs", '{"Plain":{}}']
+        ex = Mock(attrs={**REUSABLE_CONTAINER_ATTRS, "Config": {"Cmd": cmd}})
+        no_flags = Mock(attrs={**REUSABLE_CONTAINER_ATTRS, "Config": {"Cmd": base}})
+        for e, fc, t, exp in [
+            (ep, {"Plain": {}}, ex, True),
+            ("http://host.docker.internal:59999", {"Plain": {}}, ex, False),
+            (ep, {"Plain": {}, "New": {}}, ex, False),
+            (None, None, ex, True),
+            (ep, {"Plain": {}}, no_flags, False),
+        ]:
+            self.assertEqual(self._mk_emu(e, fc)._is_reusable(t), exp)
+
+    @patch("samcli.local.docker.durable_functions_emulator_container.time")
+    @patch("samcli.local.docker.durable_functions_emulator_container.requests")
+    def test_wait_for_ready_adds_outdated_image_hint_for_function_configs(self, mock_requests, mock_time):
+        mock_requests.exceptions.RequestException = requests.exceptions.RequestException
+        self.mock_container.status = "exited"
+        self.mock_container.logs.return_value = b"unrecognized arguments: --function-configs {}"
+        mock_time.time.side_effect, mock_time.strftime = [0, 0.1], time.strftime
+        with self.assertRaises(RuntimeError) as ctx:
+            self._create_container(existing_container=self.mock_container)._wait_for_ready(timeout=30)
+        self.assertTrue("--function-configs" in str(ctx.exception) and "v1.5.0+" in str(ctx.exception))
+
+    def test_build_durable_function_configs(self):
+        from samcli.local.docker.durable_functions_emulator_container import build_durable_function_configs
+
+        cfg = {"ExecutionTimeout": "90", "RetentionPeriodInDays": 14}
+        funcs = [
+            Mock(function_id="DurableParent", name="DurableParent", functionname="custom", durable_config=cfg),
+            Mock(function_id="Defaults", name="Defaults", functionname="Defaults", durable_config={}),
+            Mock(function_id="Plain", name="Plain", functionname={"Ref": "X"}, durable_config=None),
+        ]
+        exp = {"DurableConfig": {"ExecutionTimeout": 90, "RetentionPeriodInDays": 14}}
+        actual = build_durable_function_configs(funcs)
+        self.assertEqual(actual, {"DurableParent": exp, "custom": exp, "Defaults": {"DurableConfig": {}}, "Plain": {}})

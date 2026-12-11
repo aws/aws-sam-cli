@@ -2561,3 +2561,131 @@ class TestLambdaRuntime_clean_runtime_containers(TestCase):
         emulator_container.stop.assert_called_once()
         log_mock.debug.assert_called_with("Stopping durable functions emulator container")
         self.assertIsNone(runtime._durable_execution_emulator_container)
+
+    def test_clean_runtime_containers_stops_active_durable_containers_and_http_service(self):
+        runtime, http_service = LambdaRuntime(Mock(), Mock()), Mock()
+        c1, c2 = Mock(spec=DurableLambdaContainer), Mock(spec=DurableLambdaContainer)
+        runtime._container, runtime._durable_lambda_service = c1, http_service
+        runtime._active_durable_containers.update({c1, c2})
+        runtime.clean_runtime_containers()
+        for c in (c1, c2):
+            c._stop.assert_called_once()
+            c._delete.assert_called_once()
+        http_service.stop.assert_called_once()
+        self.assertEqual((runtime._active_durable_containers, runtime._durable_lambda_service), (set(), None))
+
+
+class TestLambdaRuntime_durable_chained_invoke(TestCase):
+    def _rt(self):
+        rt, emu = LambdaRuntime(Mock(), Mock()), Mock()
+        rt._check_exit_state, rt._clean_decompressed_paths = Mock(), Mock()
+        emu.get_or_create_network.return_value = Mock(attrs={"IPAM": {"Config": [{"Gateway": "172.18.0.1"}]}})
+        return rt, emu
+
+    def test_invoke_with_handler_invoke_forwards_flag_and_timeout_stops_container(self):
+        c, (rt, _) = Mock(spec=DurableLambdaContainer), self._rt()
+        rt._get_code_dir, rt._configure_interrupt = Mock(return_value="/c"), Mock(return_value=Mock())
+        rt.create, rt.run = Mock(return_value=c), Mock(return_value=c)
+        kw = dict(stdout=Mock(), stderr=Mock(), tenant_id="t1", handler_invoke=True)
+        self.assertIsNone(rt.invoke(Mock(full_path="Child", timeout=1), '{"A":1}', **kw))
+        c.wait_for_result.assert_called_once_with(
+            **kw, full_path="Child", event='{"A":1}', start_timer=rt._configure_interrupt.return_value
+        )
+        timer = LambdaRuntime._configure_interrupt(rt, "Child", 0.01, c, False)()
+        timer.join(timeout=2)
+        c.force_stop.assert_called_once()
+
+    @patch("samcli.local.lambdafn.runtime.platform.system", return_value="Darwin")
+    @patch("samcli.local.lambdafn.runtime.DurableFunctionsEmulatorContainer")
+    def test_get_or_create_emulator_wires_and_cleans_internal_service(self, emu_cls, _sys):
+        (rt, _), svc, cfgs = (
+            self._rt(),
+            Mock(start_background=Mock(return_value=54321)),
+            {"P": {"DurableConfig": {}}},
+        )
+        rt.configure_durable_chained_invoke(lambda: cfgs, Mock(return_value=svc))
+        emu = emu_cls.return_value
+        emu._is_external_emulator.return_value = False
+        self.assertIs(rt.get_or_create_emulator_container(), emu)
+        emu_cls.assert_called_once_with(skip_pull_image=ANY, function_configs=cfgs)
+        self.assertEqual(emu.lambda_endpoint, "http://host.docker.internal:54321")
+        rt._durable_execution_emulator_container, rt._durable_lambda_service = None, None
+        emu.start_or_attach.side_effect = RuntimeError("docker error")
+        self.assertRaises(RuntimeError, rt.get_or_create_emulator_container)
+        self.assertEqual((svc.stop.call_count, rt._durable_lambda_service), (1, None))
+
+    @patch("samcli.local.lambdafn.runtime.platform.system", return_value="Linux")
+    def test_durable_service_host_candidates_and_bind_fallback(self, _sys):
+        (rt, emu), h = self._rt(), "host.docker.internal"
+        self.assertEqual(rt._durable_service_host_candidates(emu), [("172.18.0.1", "172.18.0.1"), ("127.0.0.1", h)])
+        svc = Mock(start_background=Mock(side_effect=OSError("bad addr")))
+        rt.configure_durable_chained_invoke(dict, Mock(return_value=svc))
+        self.assertIsNone(rt._start_durable_lambda_service(emu))
+        self.assertEqual((svc.stop.call_count, rt._durable_lambda_service), (2, None))
+
+    @patch("samcli.local.lambdafn.runtime.platform.system", return_value="Linux")
+    def test_start_durable_lambda_service_falls_back_on_real_werkzeug_bind_failure(self, _sys):
+        import socket
+
+        from flask import Flask
+
+        from samcli.local.services.base_local_service import BaseLocalService
+
+        services = []
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.bind(("127.0.0.1", 0))
+            sock.listen(1)
+
+            def factory(host):
+                port = sock.getsockname()[1] if host == "172.18.0.1" else 0
+                svc = BaseLocalService(False, port=port, host="127.0.0.1", ssl_context=None)
+                svc._app = Flask(__name__)
+                services.append(svc)
+                return svc
+
+            try:
+                rt, emu = self._rt()
+                rt.configure_durable_chained_invoke(dict, factory)
+                ep = rt._start_durable_lambda_service(emu)
+                self.assertEqual((ep, len(services)), (f"http://host.docker.internal:{services[1].port}", 2))
+            finally:
+                [svc.stop() for svc in services]
+
+    @parameterized.expand([(False,), (True,)])
+    def test_on_invoke_done_tracks_container_until_cleaned_up(self, done):
+        (rt, _), container = self._rt(), Mock(spec=DurableLambdaContainer, is_cleaned_up=done)
+        rt._container = container
+        rt._active_durable_containers.add(container)
+        rt._on_invoke_done(container)
+        self.assertEqual((container not in rt._active_durable_containers, rt._container is None), (done, done))
+
+    def test_child_invoke_cleanup_preserves_parent_decompressed_paths(self):
+        import os
+        import tempfile
+
+        rt = LambdaRuntime(Mock(), Mock())
+        with tempfile.TemporaryDirectory() as d:
+            p_dir, c_dir, p_zip, c_zip = [os.path.join(d, n) for n in ("p_u", "c_u", "p.zip", "c.zip")]
+            [os.makedirs(p) for p in (p_dir, c_dir)]
+            [open(z, "wb").close() for z in (p_zip, c_zip)]
+            p_cfg, c_cfg = [
+                Mock(full_path=n, timeout=30, code_abs_path=z, layers=[]) for n, z in (("P", p_zip), ("C", c_zip))
+            ]
+
+            def fake_wait(**kw):
+                if kw["full_path"] == "P":
+                    t = threading.Thread(target=lambda: rt.invoke(c_cfg, "{}", handler_invoke=True))
+                    t.start()
+                    t.join()
+                    self.assertTrue(os.path.exists(p_dir) and not os.path.exists(c_dir))
+
+            def fake_create(cfg, *_a):
+                rt._get_code_dir(cfg.code_abs_path)
+                return Mock(is_cleaned_up=True, wait_for_result=Mock(side_effect=fake_wait))
+
+            rt.create = fake_create
+            rt.run, rt._configure_interrupt, rt._check_exit_state = Mock(side_effect=lambda c, *a: c), Mock(), Mock()
+            with patch("samcli.local.lambdafn.runtime._unzip_file", side_effect=[p_dir, c_dir]):
+                rt.invoke(p_cfg, "{}")
+            self.assertFalse(os.path.exists(p_dir))
+            self.assertEqual(rt._temp_uncompressed_paths_to_be_cleaned, [])

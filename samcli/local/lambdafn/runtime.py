@@ -5,11 +5,12 @@ Classes representing a local Lambda runtime
 import copy
 import logging
 import os
+import platform
 import shutil
 import signal
 import tempfile
 import threading
-from typing import Dict, Optional, Union
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple, Union
 
 from samcli.commands.exceptions import UserException
 from samcli.lib.providers.provider import LayerVersion
@@ -57,6 +58,7 @@ class LambdaRuntime:
         self._image_builder = image_builder
         self._temp_uncompressed_paths_to_be_cleaned = []
         self._lock = threading.Lock()
+        self._invoke_local = threading.local()
         self._mount_symlinks = mount_symlinks
         self._no_mem_limit = no_mem_limit
 
@@ -68,6 +70,18 @@ class LambdaRuntime:
         self._durable_execution_emulator_container = None
         # Warm containers are created in parallel, and only one of them may start the emulator
         self._emulator_lock = threading.Lock()
+        self._durable_function_configs_provider: Optional[Callable[[], Dict[str, Any]]] = None
+        self._durable_lambda_service_factory: Optional[Callable[[str], Any]] = None
+        self._durable_lambda_service: Optional[Any] = None
+        self._active_durable_containers: Set[DurableLambdaContainer] = set()
+
+    def configure_durable_chained_invoke(
+        self,
+        function_configs_provider: Callable[[], Dict[str, Any]],
+        service_factory: Callable[[str], Any],
+    ) -> None:
+        self._durable_function_configs_provider = function_configs_provider
+        self._durable_lambda_service_factory = service_factory
 
     def create(
         self,
@@ -165,6 +179,8 @@ class LambdaRuntime:
                 is_warm_runtime=is_warm_runtime,
                 **container_kwargs,
             )
+            with self._lock:
+                self._active_durable_containers.add(container)
         else:
             container = LambdaContainer(*container_args, **container_kwargs)
 
@@ -259,6 +275,7 @@ class LambdaRuntime:
         container_host_interface=None,
         extra_hosts=None,
         container_dns=None,
+        handler_invoke: bool = False,
     ) -> Optional[Dict[str, str]]:
         """
         Invoke the given Lambda function locally.
@@ -294,6 +311,10 @@ class LambdaRuntime:
         """
         container = None
         headers = None
+        local = getattr(self, "_invoke_local", None)
+        prev_paths = getattr(local, "paths", None) if local else None
+        if local is not None:
+            local.paths = []
         try:
             # Start the container. This call returns immediately after the container starts
             container = self.create(
@@ -319,7 +340,7 @@ class LambdaRuntime:
             # starts another thread to stream logs. This method will terminate
             # either successfully or be killed by one of the interrupt handlers above.
 
-            if isinstance(container, DurableLambdaContainer):
+            if isinstance(container, DurableLambdaContainer) and not handler_invoke:
                 headers = container.wait_for_result(
                     full_path=function_config.full_path,
                     event=event,
@@ -330,7 +351,7 @@ class LambdaRuntime:
                     invocation_type=invocation_type,
                 )
             else:
-                # Only RequestResponse supported for regular Lambda functions
+                # Only RequestResponse/Event supported for regular and chained handler invokes
                 if invocation_type not in [EVENT, REQUEST_RESPONSE]:
                     raise UnsupportedInvocationType(
                         f"invocation-type: {invocation_type} is not supported. "
@@ -345,6 +366,11 @@ class LambdaRuntime:
                     stderr=stderr,
                     start_timer=start_timer,
                     tenant_id=tenant_id,
+                    **(
+                        {"handler_invoke": True}
+                        if isinstance(container, DurableLambdaContainer) and handler_invoke
+                        else {}
+                    ),
                 )
 
         except KeyboardInterrupt:
@@ -357,6 +383,8 @@ class LambdaRuntime:
             # We will be done with execution, if either the execution completed or an interrupt was fired
             # Any case, cleanup the container.
             self._on_invoke_done(container)
+            if local is not None:
+                local.paths = prev_paths
 
         return headers
 
@@ -372,6 +400,15 @@ class LambdaRuntime:
         if container:
             self._check_exit_state(container)
             self._container_manager.stop(container)
+            if isinstance(container, DurableLambdaContainer):
+                # DurableLambdaContainer overrides stop()/delete() as no-ops; only untrack once
+                # _cleanup_if_needed() has actually torn it down, so async Event runs and early
+                # start failures remain tracked for clean_runtime_containers().
+                if getattr(container, "is_cleaned_up", False) is True:
+                    with self._lock:
+                        self._active_durable_containers.discard(container)
+                        if self._container is container:
+                            self._container = None
         self._clean_decompressed_paths()
 
     def _check_exit_state(self, container: Container):
@@ -414,19 +451,28 @@ class LambdaRuntime:
             timer.start()
             return timer
 
+        def _stop_container_on_interrupt():
+            self._container_manager.stop(container)
+            if isinstance(container, DurableLambdaContainer):
+                container.force_stop()
+
         def timer_handler():
             # NOTE: This handler runs in a separate thread. So don't try to mutate any non-thread-safe data structures
             LOG.info("Function '%s' timed out after %d seconds", function_full_path, timeout)
-            self._container_manager.stop(container)
+            _stop_container_on_interrupt()
 
         def signal_handler(sig, frame):
             # NOTE: This handler runs in a separate thread. So don't try to mutate any non-thread-safe data structures
             LOG.info("Execution of function %s was interrupted", function_full_path)
-            self._container_manager.stop(container)
+            _stop_container_on_interrupt()
 
         if is_debugging:
             LOG.debug("Setting up SIGTERM interrupt handler")
-            signal.signal(signal.SIGTERM, signal_handler)
+            try:
+                signal.signal(signal.SIGTERM, signal_handler)
+            except ValueError:
+                # Worker threads (e.g., chained-invoke HTTP callbacks) cannot register signal handlers.
+                LOG.debug("Skipping SIGTERM handler setup outside main thread")
             return None
 
         return start_timer
@@ -463,7 +509,11 @@ class LambdaRuntime:
 
         if code_path and os.path.isfile(code_path) and code_path.endswith(self.SUPPORTED_ARCHIVE_EXTENSIONS):
             decompressed_dir: str = _unzip_file(code_path, mount_symlinks=self._mount_symlinks)
-            self._temp_uncompressed_paths_to_be_cleaned += [decompressed_dir]
+            with self._lock:
+                self._temp_uncompressed_paths_to_be_cleaned += [decompressed_dir]
+                local = getattr(self, "_invoke_local", None)
+                if local is not None and getattr(local, "paths", None) is not None:
+                    local.paths.append(decompressed_dir)
             return decompressed_dir
 
         LOG.debug("Code %s is not a zip/jar file", code_path)
@@ -496,9 +546,61 @@ class LambdaRuntime:
         """
         LOG.debug("Cleaning all decompressed code dirs")
         with self._lock:
-            for decompressed_dir in self._temp_uncompressed_paths_to_be_cleaned:
+            local = getattr(self, "_invoke_local", None)
+            scoped = getattr(local, "paths", None) if local else None
+            targets = list(self._temp_uncompressed_paths_to_be_cleaned if scoped is None else scoped)
+            for decompressed_dir in targets:
                 shutil.rmtree(decompressed_dir)
-            self._temp_uncompressed_paths_to_be_cleaned = []
+                if scoped is not None and decompressed_dir in self._temp_uncompressed_paths_to_be_cleaned:
+                    self._temp_uncompressed_paths_to_be_cleaned.remove(decompressed_dir)
+            if scoped is None:
+                self._temp_uncompressed_paths_to_be_cleaned = []
+            else:
+                scoped.clear()
+
+    def _durable_service_host_candidates(
+        self, emulator_container: DurableFunctionsEmulatorContainer
+    ) -> List[Tuple[str, str]]:
+        """Return ``(bind_host, endpoint_host)`` pairs in preference order."""
+        candidates = []
+        if platform.system() == "Linux":
+            try:
+                attrs = getattr(emulator_container.get_or_create_network(), "attrs", None) or {}
+                for cfg in (attrs.get("IPAM") or {}).get("Config") or []:
+                    if isinstance(cfg, dict) and cfg.get("Gateway"):
+                        candidates.append((cfg["Gateway"], cfg["Gateway"]))
+            except Exception as ex:
+                LOG.debug("Could not inspect durable network gateway IP: %s", ex)
+        candidates.append(("127.0.0.1", "host.docker.internal"))
+        return candidates
+
+    def _start_durable_lambda_service(self, emulator_container: DurableFunctionsEmulatorContainer) -> Optional[str]:
+        """Start background Lambda HTTP service for emulator callbacks, returning its endpoint URL."""
+        if self._durable_lambda_service_factory is None:
+            return None
+        last_err: Optional[OSError] = None
+        for bind_host, endpoint_host in self._durable_service_host_candidates(emulator_container):
+            service = self._durable_lambda_service_factory(bind_host)
+            try:
+                port = service.start_background()
+            except OSError as ex:
+                last_err = ex
+                service.stop()
+                continue
+            self._durable_lambda_service = service
+            return f"http://{endpoint_host}:{port}"
+
+        LOG.warning("Could not start durable Lambda callback service: %s", last_err)
+        return None
+
+    def _stop_durable_lambda_service(self) -> None:
+        if self._durable_lambda_service is not None:
+            try:
+                self._durable_lambda_service.stop()
+            except Exception as e:
+                LOG.error("Error stopping durable Lambda HTTP service: %s", e)
+            finally:
+                self._durable_lambda_service = None
 
     def get_or_create_emulator_container(self):
         """
@@ -509,10 +611,20 @@ class LambdaRuntime:
         """
         with self._emulator_lock:
             if self._durable_execution_emulator_container is None:
+                configs = self._durable_function_configs_provider() if self._durable_function_configs_provider else None
                 emulator_container = DurableFunctionsEmulatorContainer(
                     skip_pull_image=self._container_manager.skip_pull_image,
+                    function_configs=configs,
                 )
-                emulator_container.start_or_attach()
+                if self._durable_lambda_service_factory and not emulator_container._is_external_emulator():
+                    emulator_container.lambda_endpoint = self._start_durable_lambda_service(emulator_container)
+
+                try:
+                    emulator_container.start_or_attach()
+                except Exception:
+                    self._stop_durable_lambda_service()
+                    raise
+
                 # Only share the emulator once it started, so a failed start is retried by the next caller
                 self._durable_execution_emulator_container = emulator_container
                 LOG.debug("Created and started durable functions emulator container")
@@ -526,22 +638,32 @@ class LambdaRuntime:
         the durable lambda container implementation. This method is a catch-all called from
         InvokeContext.__exit__ to ensure that we *always* cleanup the runtime container resources.
         """
-        # Clean up lambda container
-        if self._container and isinstance(self._container, DurableLambdaContainer):
+        # Clean up durable lambda containers (including any concurrent child containers)
+        with self._lock:
+            durable_containers = list(self._active_durable_containers)
+            if (
+                self._container
+                and isinstance(self._container, DurableLambdaContainer)
+                and self._container not in self._active_durable_containers
+            ):
+                durable_containers.append(self._container)
+            self._active_durable_containers.clear()
+            self._container = None
+
+        for container in durable_containers:
             try:
-                self._container._stop()
-                self._container._delete()
+                container._stop()
+                container._delete()
             except Exception as e:
                 LOG.error("Error stopping durable lambda container: %s", e)
-            finally:
-                self._container = None
 
-        # Clean up durable execution emulator container
+        # Clean up durable execution emulator container before stopping the callback HTTP service
         with self._emulator_lock:
             if self._durable_execution_emulator_container:
                 LOG.debug("Stopping durable functions emulator container")
                 self._durable_execution_emulator_container.stop()
                 self._durable_execution_emulator_container = None
+            self._stop_durable_lambda_service()
 
 
 class WarmLambdaRuntime(LambdaRuntime):
@@ -720,7 +842,11 @@ class WarmLambdaRuntime(LambdaRuntime):
 
         if is_debugging:
             LOG.debug("Setting up SIGTERM interrupt handler")
-            signal.signal(signal.SIGTERM, signal_handler)
+            try:
+                signal.signal(signal.SIGTERM, signal_handler)
+            except ValueError:
+                # Worker threads (e.g., chained-invoke HTTP callbacks) cannot register signal handlers.
+                LOG.debug("Skipping SIGTERM handler setup outside main thread")
             return None
 
         return start_timer

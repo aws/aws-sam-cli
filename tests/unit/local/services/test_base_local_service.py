@@ -77,6 +77,34 @@ class TestLocalHostRunner(TestCase):
         with self.assertRaises(NotImplementedError):
             service.create()
 
+    def test_start_background_raises_when_app_not_created(self):
+        svc = BaseLocalService(False, port=0, host="127.0.0.1", ssl_context=None)
+        self.assertRaises(RuntimeError, svc.start_background)
+
+    def test_start_background_serves_requests_stops_and_converts_bind_error(self):
+        import socket
+
+        import requests
+        from flask import Flask
+
+        svc = BaseLocalService(False, port=0, host="127.0.0.1", ssl_context=None)
+        svc._app = Flask(__name__)
+        svc._app.add_url_rule("/ping", view_func=lambda: ("pong", 200))
+        port = svc.start_background()
+        try:
+            self.assertEqual((port > 0, svc.port), (True, port))
+            resp = requests.get(f"http://127.0.0.1:{port}/ping", timeout=5)
+            self.assertEqual((resp.status_code, resp.text), (200, "pong"))
+        finally:
+            svc.stop()
+        self.assertEqual((svc._server, svc._server_thread), (None, None))
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.bind(("127.0.0.1", 0))
+            sock.listen(1)
+            busy = BaseLocalService(False, port=sock.getsockname()[1], host="127.0.0.1", ssl_context=None)
+            busy._app = Flask(__name__)
+            self.assertRaises(OSError, busy.start_background)
+
 
 class TestLambdaOutputParser(TestCase):
     @parameterized.expand(
