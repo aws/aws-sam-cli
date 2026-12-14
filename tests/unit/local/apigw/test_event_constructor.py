@@ -1,10 +1,11 @@
 import base64
-from datetime import datetime, timezone
 import json
+from datetime import datetime, timezone
 from time import time
 from unittest import TestCase
 from unittest.mock import Mock, patch
-from parameterized import parameterized, param
+
+from parameterized import param, parameterized
 
 from samcli.local.apigw.event_constructor import (
     _event_headers,
@@ -99,6 +100,25 @@ class TestService_construct_event(TestCase):
 
         self.assertEqual(actual_event_json["body"], base64_body)
         self.assertEqual(actual_event_json["isBase64Encoded"], True)
+
+    def test_construct_event_with_non_utf8_multipart_pdf_body(self):
+        multipart_pdf_body = (
+            b"------WebKitFormBoundary\r\n"
+            b'Content-Disposition: form-data; name="vafile"; filename="doc.pdf"\r\n'
+            b"Content-Type: application/pdf\r\n\r\n"
+            b"%PDF-1.4\n%\xb5\xed\xae\xfb\n1 0 obj\n<<>>\nendobj\n"
+            b"\r\n------WebKitFormBoundary--\r\n"
+        )
+        expected_base64 = base64.b64encode(multipart_pdf_body).decode("utf-8")
+
+        self.request_mock.mimetype = "multipart/form-data"
+        self.request_mock.get_data.return_value = multipart_pdf_body
+
+        actual_event_json = construct_v1_event(self.request_mock, 3000, binary_types=[])
+        self.validate_request_context_and_remove_request_time_data(actual_event_json)
+
+        self.assertEqual(actual_event_json["body"], expected_base64)
+        self.assertTrue(actual_event_json["isBase64Encoded"])
 
     def test_event_headers_with_empty_list(self):
         request_mock = Mock()
@@ -297,6 +317,33 @@ class TestService_construct_event_http(TestCase):
         self.expected_dict["body"] = base64_body
         self.expected_dict["isBase64Encoded"] = True
         self.maxDiff = None
+
+        actual_event_dict = construct_v2_event_http(
+            self.request_mock,
+            3000,
+            binary_types=[],
+            route_key="GET /endpoint",
+            request_time_epoch=self.request_time_epoch,
+            request_time=self.request_time,
+        )
+        self.assertEqual(len(actual_event_dict["requestContext"]["requestId"]), 36)
+        actual_event_dict["requestContext"]["requestId"] = ""
+        self.assertEqual(actual_event_dict, self.expected_dict)
+
+    def test_construct_event_with_non_utf8_multipart_pdf_body(self):
+        multipart_pdf_body = (
+            b"------WebKitFormBoundary\r\n"
+            b'Content-Disposition: form-data; name="vafile"; filename="doc.pdf"\r\n'
+            b"Content-Type: application/pdf\r\n\r\n"
+            b"%PDF-1.4\n%\xb5\xed\xae\xfb\n1 0 obj\n<<>>\nendobj\n"
+            b"\r\n------WebKitFormBoundary--\r\n"
+        )
+        expected_base64 = base64.b64encode(multipart_pdf_body).decode("utf-8")
+
+        self.request_mock.mimetype = "multipart/form-data"
+        self.request_mock.get_data.return_value = multipart_pdf_body
+        self.expected_dict["body"] = expected_base64
+        self.expected_dict["isBase64Encoded"] = True
 
         actual_event_dict = construct_v2_event_http(
             self.request_mock,
