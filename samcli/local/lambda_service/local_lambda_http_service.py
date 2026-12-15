@@ -28,6 +28,9 @@ from samcli.local.services.base_local_service import BaseLocalService, LambdaOut
 
 LOG = logging.getLogger(__name__)
 
+# Set by the durable functions emulator when it drives a handler invocation of an execution it owns
+HANDLER_INVOCATION_HEADER = "X-Dex-Handler-Invoke"
+
 
 class DateTimeEncoder(json.JSONEncoder):
     """Custom JSON encoder that handles datetime objects"""
@@ -248,6 +251,8 @@ class LocalLambdaHttpService(BaseLocalService):
         # Extract durable execution name from headers
         durable_execution_name = flask_request.headers.get("X-Amz-Durable-Execution-Name")
 
+        handler_invocation = flask_request.headers.get(HANDLER_INVOCATION_HEADER, "").lower() == "true"
+
         headers = {"Content-Type": "application/json"}
 
         try:
@@ -271,9 +276,10 @@ class LocalLambdaHttpService(BaseLocalService):
             "durable_execution_name": durable_execution_name,
             "tenant_id": tenant_id,
             "function": function,
+            "handler_invocation": handler_invocation,
         }
 
-        is_durable = function is not None and function.durable_config is not None
+        is_durable = function is not None and function.durable_config is not None and not handler_invocation
 
         # Non-durable EVENT invocations run fully async
         if invocation_type == EVENT and not is_durable:
@@ -323,6 +329,7 @@ class LocalLambdaHttpService(BaseLocalService):
         durable_execution_name: Optional[str],
         tenant_id: Optional[str],
         function: Optional[Function],
+        handler_invocation: bool = False,
     ) -> Tuple[Optional[Dict[str, str]], io.StringIO, io.BytesIO]:
         """
         Invokes a Lambda function and returns the result
@@ -341,6 +348,7 @@ class LocalLambdaHttpService(BaseLocalService):
             durable_execution_name=durable_execution_name,
             tenant_id=tenant_id,
             function=function,
+            handler_invocation=handler_invocation,
             stdout=stdout_stream_writer,
             stderr=self.stderr,
         )

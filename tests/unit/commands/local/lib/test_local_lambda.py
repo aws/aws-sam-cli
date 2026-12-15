@@ -757,6 +757,7 @@ class TestLocalLambda_invoke(TestCase):
             extra_hosts=None,
             container_dns=None,
             durable_execution_name=None,
+            handler_invocation=False,
         )
 
     @patch("samcli.commands.local.lib.local_lambda.validate_architecture_runtime")
@@ -827,6 +828,7 @@ class TestLocalLambda_invoke(TestCase):
             extra_hosts=None,
             container_dns=None,
             durable_execution_name=None,
+            handler_invocation=False,
         )
 
     @patch("samcli.commands.local.lib.local_lambda.validate_architecture_runtime")
@@ -930,6 +932,7 @@ class TestLocalLambda_invoke(TestCase):
             extra_hosts=None,
             container_dns=None,
             durable_execution_name=None,
+            handler_invocation=False,
         )
 
     def test_must_raise_if_imageuri_not_found(self):
@@ -984,6 +987,7 @@ class TestLocalLambda_invoke(TestCase):
             None,
             invocation_type="RequestResponse",
             durable_execution_name=None,
+            handler_invocation=False,
             debug_context=None,
             stdout=stdout,
             stderr=stderr,
@@ -1047,6 +1051,7 @@ class TestLocalLambda_invoke_with_container_host_option(TestCase):
             extra_hosts=None,
             container_dns=None,
             durable_execution_name=None,
+            handler_invocation=False,
         )
 
 

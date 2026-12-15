@@ -2,12 +2,14 @@
 Unit tests for Lambda runtime
 """
 
+import errno
 import threading
 import time
 from unittest import TestCase
 from unittest.mock import Mock, patch, MagicMock, ANY, call, PropertyMock
 from parameterized import parameterized
 
+from samcli.commands.exceptions import UserException
 from samcli.lib.utils.packagetype import ZIP, IMAGE
 from samcli.lib.providers.provider import LayerVersion
 from samcli.local.lambdafn.env_vars import EnvironmentVariables
@@ -707,6 +709,8 @@ class LambdaRuntime_invoke(TestCase):
             start_timer=start_timer,
             durable_execution_name=durable_execution_name,
             invocation_type=invocation_type,
+            tenant_id=None,
+            handler_invocation=False,
         )
         self.assertIsNotNone(headers)
         self.assertEqual(headers["X-Amz-Durable-Execution-Arn"], "test-arn")
@@ -2048,6 +2052,77 @@ class TestLambdaRuntime_get_or_create_emulator_container(TestCase):
 
         self.assertIs(self.runtime.get_or_create_emulator_container(), started)
 
+    @patch("samcli.local.lambdafn.runtime.DurableFunctionsEmulatorContainer")
+    def test_emulator_gets_the_session_options_and_binds_the_endpoint_after_start(self, emulator_class_mock):
+        options = {"function_configs": {"Fn": {}}, "region": "eu-west-1", "account_id": "111122223333"}
+        runtime = WarmLambdaRuntime(Mock(skip_pull_image=True), Mock(), no_watch=True, durable_emulator_options=options)
+        order = Mock()
+        emulator = emulator_class_mock.return_value
+        emulator.start_or_attach.side_effect = lambda: order.start_or_attach()
+        emulator.network_address.return_value = ("240.0.0.1", "240.0.0.0/24")
+        endpoint = Mock()
+        endpoint.bind.side_effect = lambda *args: (order.bind(*args), "http://240.0.0.1:4567")[1]
+        emulator.register_lambda_endpoint.side_effect = lambda url: order.register(url)
+        runtime.durable_routing_endpoint = endpoint
+
+        runtime.get_or_create_emulator_container()
+        runtime.get_or_create_emulator_container()
+
+        emulator_class_mock.assert_called_once_with(skip_pull_image=True, **options)
+        self.assertEqual(
+            order.mock_calls,
+            [call.start_or_attach(), call.bind("240.0.0.1", "240.0.0.0/24"), call.register("http://240.0.0.1:4567")],
+        )
+
+    @patch("samcli.local.lambdafn.runtime.DurableFunctionsEmulatorContainer")
+    def test_failed_bind_leaves_the_emulator_to_cleanup(self, emulator_class_mock):
+        emulator_class_mock.return_value.network_address.return_value = ("240.0.0.1", "240.0.0.0/24")
+        self.runtime.durable_routing_endpoint = Mock()
+        self.runtime.durable_routing_endpoint.bind.side_effect = OSError(errno.EACCES, "denied")
+
+        with self.assertRaises(OSError):
+            self.runtime.get_or_create_emulator_container()
+        self.runtime.clean_runtime_containers()
+
+        emulator_class_mock.return_value.stop.assert_called_once_with()
+
+    @patch("samcli.local.lambdafn.runtime.DurableFunctionsEmulatorContainer")
+    def test_failed_bind_is_retried_by_next_caller(self, emulator_class_mock):
+        emulator = emulator_class_mock.return_value
+        emulator.network_address.return_value = ("240.0.0.1", "240.0.0.0/24")
+        self.runtime.durable_routing_endpoint = Mock()
+        self.runtime.durable_routing_endpoint.bind.side_effect = [OSError(errno.EACCES, "denied"), "http://url"]
+
+        with self.assertRaises(OSError):
+            self.runtime.get_or_create_emulator_container()
+        self.assertIs(self.runtime.get_or_create_emulator_container(), emulator)
+
+        emulator_class_mock.assert_called_once()
+        self.assertEqual(self.runtime.durable_routing_endpoint.bind.call_count, 2)
+        emulator.register_lambda_endpoint.assert_called_once_with("http://url")
+
+    @patch("samcli.local.lambdafn.runtime.DurableFunctionsEmulatorContainer")
+    def test_failed_registration_is_retried_without_binding_again(self, emulator_class_mock):
+        emulator = emulator_class_mock.return_value
+        emulator.network_address.return_value = ("240.0.0.1", "240.0.0.0/24")
+        emulator.register_lambda_endpoint.side_effect = [UserException("unreachable"), None]
+        self.runtime.durable_routing_endpoint = Mock()
+        self.runtime.durable_routing_endpoint.bind.return_value = "http://url"
+
+        with self.assertRaises(UserException):
+            self.runtime.get_or_create_emulator_container()
+        self.runtime.get_or_create_emulator_container()
+        self.runtime.get_or_create_emulator_container()
+
+        self.runtime.durable_routing_endpoint.bind.assert_called_once_with("240.0.0.1", "240.0.0.0/24")
+        self.assertEqual(emulator.register_lambda_endpoint.call_args_list, [call("http://url"), call("http://url")])
+
+    @patch("samcli.local.lambdafn.runtime.DurableFunctionsEmulatorContainer")
+    def test_no_endpoint_binds_nothing(self, emulator_class_mock):
+        runtime = LambdaRuntime(Mock(skip_pull_image=True), Mock())
+        runtime.get_or_create_emulator_container()
+        emulator_class_mock.return_value.register_lambda_endpoint.assert_not_called()
+
 
 class TestLambdaRuntime_check_exit_state(TestCase):
     """Test _check_exit_state method - lines 299-302"""
@@ -2232,6 +2307,8 @@ class TestWarmLambdaRuntime_configure_interrupt(TestCase):
         is_debugging = True
 
         SignalMock.SIGTERM = "sigterm"
+        # The test runs on the main thread
+        ThreadingMock.current_thread.return_value = ThreadingMock.main_thread.return_value
 
         result = self.runtime._configure_interrupt(function_full_path, timeout, container, is_debugging)
 
@@ -2291,6 +2368,8 @@ class TestWarmLambdaRuntime_configure_interrupt(TestCase):
         is_debugging = True
 
         SignalMock.SIGTERM = "sigterm"
+        # The test runs on the main thread
+        ThreadingMock.current_thread.return_value = ThreadingMock.main_thread.return_value
 
         # Fake the signal.signal method to execute handler immediately
         def fake_signal(term, handler):
@@ -2305,6 +2384,27 @@ class TestWarmLambdaRuntime_configure_interrupt(TestCase):
             LogMock.info.assert_called_once_with("Execution of function %s was interrupted", function_full_path)
             # Verify container was NOT stopped (different from regular LambdaRuntime)
             self.manager_mock.stop.assert_not_called()
+
+    @parameterized.expand([("main_thread", True), ("worker_thread", False)])
+    @patch("samcli.local.lambdafn.runtime.signal")
+    def test_configure_interrupt_debugging_sets_signal_handler_only_on_main_thread(self, name, on_main, SignalMock):
+        errors = []
+
+        def configure():
+            try:
+                self.assertIsNone(self.runtime._configure_interrupt("test/function", 30, Mock(), True))
+            except BaseException as error:  # collect failures from the worker thread
+                errors.append(error)
+
+        if on_main:
+            configure()
+        else:
+            worker = threading.Thread(target=configure)
+            worker.start()
+            worker.join()
+
+        self.assertEqual(errors, [])
+        self.assertEqual(SignalMock.signal.called, on_main)
 
 
 class TestWarmLambdaRuntime_on_code_change_container_branch(TestCase):

@@ -27,6 +27,9 @@ class LambdaErrorResponses:
 
     NotImplementedException = ("NotImplemented", 501)
 
+    # The caller is not allowed to invoke the function.
+    AccessDeniedException = ("AccessDeniedException", 403)
+
     ContainerCreationFailed = ("ContainerCreationFailed", 501)
 
     PathNotFoundException = ("PathNotFoundLocally", 404)
@@ -84,6 +87,17 @@ class LambdaErrorResponses:
             A response object representing the InvalidRequestContent Error
         """
         exception_tuple = LambdaErrorResponses.InvalidRequestContentException
+
+        return BaseLocalService.service_response(
+            LambdaErrorResponses._construct_error_response_body(LambdaErrorResponses.USER_ERROR, message),
+            LambdaErrorResponses._construct_headers(exception_tuple[0]),
+            exception_tuple[1],
+        )
+
+    @staticmethod
+    def access_denied(message: str) -> Response:
+        """Creates a Lambda Service AccessDeniedException Response"""
+        exception_tuple = LambdaErrorResponses.AccessDeniedException
 
         return BaseLocalService.service_response(
             LambdaErrorResponses._construct_error_response_body(LambdaErrorResponses.USER_ERROR, message),

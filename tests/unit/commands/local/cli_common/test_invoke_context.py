@@ -132,7 +132,7 @@ class TestInvokeContext__enter__(TestCase):
         result = invoke_context.__enter__()
         self.assertTrue(result is invoke_context, "__enter__() must return self")
 
-        function_provider.get_all.assert_called_once()
+        function_provider.get_all.assert_called()
         self.assertEqual(invoke_context._function_provider, function_provider)
         self.assertEqual(invoke_context._env_vars_value, env_vars_value)
         self.assertEqual(invoke_context._log_file_handle, log_file_handle)
@@ -162,7 +162,7 @@ class TestInvokeContext__enter__(TestCase):
         self, _add_account_id_to_global_mock, RefreshableSamFunctionProviderMock, ContainerManagerMock
     ):
         function_provider = Mock()
-        function = Mock()
+        function = Mock(durable_config=None)
         function_provider.get_all.return_value = [function]
         function_provider.functions = {}
         RefreshableSamFunctionProviderMock.return_value = function_provider
@@ -253,7 +253,12 @@ class TestInvokeContext__enter__(TestCase):
     ):
         function_provider = Mock()
         function = Mock(
-            functionname="function_name", handler="app.handler", runtime="test", packagetype=ZIP, inlinecode=None
+            functionname="function_name",
+            handler="app.handler",
+            runtime="test",
+            packagetype=ZIP,
+            inlinecode=None,
+            durable_config=None,
         )
         function_provider.functions = {"function_name": function}
         function_provider.get_all.return_value = [function]
@@ -349,7 +354,14 @@ class TestInvokeContext__enter__(TestCase):
     ):
         function_provider = Mock()
         function_provider.get_all.return_value = [
-            Mock(functionname="function_name", handler="app.handler", runtime="test", packagetype=ZIP, inlinecode=None)
+            Mock(
+                functionname="function_name",
+                handler="app.handler",
+                runtime="test",
+                packagetype=ZIP,
+                inlinecode=None,
+                durable_config=None,
+            )
         ]
 
         RefreshableSamFunctionProviderMock.return_value = function_provider
@@ -991,7 +1003,7 @@ class TestInvokeContext_local_lambda_runner(TestCase):
             self.assertEqual(result, runner_mock)
 
             LambdaRuntimeMock.assert_called_with(
-                container_manager_mock, image_mock, mount_symlinks=True, no_mem_limit=True
+                container_manager_mock, image_mock, mount_symlinks=True, no_mem_limit=True, durable_emulator_options=ANY
             )
             lambda_image_patch.assert_called_once_with(download_mock, True, True, invoke_images=None)
             LocalLambdaMock.assert_called_with(
@@ -1078,7 +1090,12 @@ class TestInvokeContext_local_lambda_runner(TestCase):
             self.assertEqual(result, runner_mock)
 
             WarmLambdaRuntimeMock.assert_called_with(
-                container_manager_mock, image_mock, mount_symlinks=False, no_mem_limit=False, no_watch=False
+                container_manager_mock,
+                image_mock,
+                mount_symlinks=False,
+                no_mem_limit=False,
+                no_watch=False,
+                durable_emulator_options=ANY,
             )
             lambda_image_patch.assert_called_once_with(download_mock, True, True, invoke_images=None)
             LocalLambdaMock.assert_called_with(
@@ -1171,7 +1188,11 @@ class TestInvokeContext_local_lambda_runner(TestCase):
             self.assertEqual(result, runner_mock)
 
             LambdaRuntimeMock.assert_called_with(
-                container_manager_mock, image_mock, mount_symlinks=False, no_mem_limit=False
+                container_manager_mock,
+                image_mock,
+                mount_symlinks=False,
+                no_mem_limit=False,
+                durable_emulator_options=ANY,
             )
             lambda_image_patch.assert_called_once_with(download_mock, True, True, invoke_images=None)
             LocalLambdaMock.assert_called_with(
@@ -1264,7 +1285,11 @@ class TestInvokeContext_local_lambda_runner(TestCase):
             self.assertEqual(result, runner_mock)
 
             LambdaRuntimeMock.assert_called_with(
-                container_manager_mock, image_mock, mount_symlinks=False, no_mem_limit=False
+                container_manager_mock,
+                image_mock,
+                mount_symlinks=False,
+                no_mem_limit=False,
+                durable_emulator_options=ANY,
             )
             lambda_image_patch.assert_called_once_with(download_mock, True, True, invoke_images=None)
             LocalLambdaMock.assert_called_with(
@@ -1359,7 +1384,11 @@ class TestInvokeContext_local_lambda_runner(TestCase):
             self.assertEqual(result, runner_mock)
 
             LambdaRuntimeMock.assert_called_with(
-                container_manager_mock, image_mock, mount_symlinks=False, no_mem_limit=False
+                container_manager_mock,
+                image_mock,
+                mount_symlinks=False,
+                no_mem_limit=False,
+                durable_emulator_options=ANY,
             )
             lambda_image_patch.assert_called_once_with(download_mock, True, True, invoke_images={None: "image"})
             LocalLambdaMock.assert_called_with(
@@ -1957,3 +1986,90 @@ class TestInvokeContextLanguageExtensions:
 
     def test_explicit_true(self):
         assert self._ctx(language_extensions=True).language_extensions_enabled is True
+
+
+@patch("samcli.commands.local.cli_common.invoke_context.InvokeContext._add_account_id_to_global")
+class TestInvokeContextDurableRoutingEndpoint(TestCase):
+    def _context(self, functions, **kwargs):
+        context = InvokeContext(template_file="template", **kwargs)
+        context._function_provider = Mock()
+        context._function_provider.get_all.side_effect = lambda: iter(functions)
+        context._function_provider.get.side_effect = lambda key: next(
+            (f for f in functions if key in (f.name, f.functionname, f.full_path, f.function_id)), None
+        )
+        return context
+
+    @patch("samcli.commands.local.cli_common.invoke_context.DurableRoutingEndpoint")
+    def test_no_endpoint_without_a_durable_function(self, EndpointMock, _account):
+        context = self._context([Mock(durable_config=None)])
+        context._create_durable_routing_endpoint()
+        EndpointMock.assert_not_called()
+
+    @patch.dict("os.environ", {"DURABLE_EXECUTIONS_EXTERNAL_EMULATOR_PORT": "9999"})
+    @patch("samcli.commands.local.cli_common.invoke_context.DurableRoutingEndpoint")
+    def test_no_endpoint_for_an_external_emulator(self, EndpointMock, _account):
+        context = self._context([Mock(durable_config={"ExecutionTimeout": 60})])
+        context._create_durable_routing_endpoint()
+        EndpointMock.assert_not_called()
+
+    @patch.dict("os.environ", {}, clear=True)
+    @patch("samcli.commands.local.cli_common.invoke_context.DurableRoutingEndpoint")
+    def test_unbound_endpoint_reaches_the_runtime_and_stops_before_cleanup(self, EndpointMock, _account):
+        context = self._context([Mock(durable_config={"ExecutionTimeout": 60})])
+        runtime = Mock()
+        context._lambda_runtimes = {context._containers_mode: runtime}
+
+        context._create_durable_routing_endpoint()
+
+        EndpointMock.assert_called_once_with(ANY, stderr=ANY)
+        self.assertIs(EndpointMock.call_args.args[0].local_runtime, runtime)
+        EndpointMock.return_value.bind.assert_not_called()
+        self.assertIs(runtime.durable_routing_endpoint, EndpointMock.return_value)
+
+        order = Mock()
+        EndpointMock.return_value.stop.side_effect = lambda: order.stop()
+        runtime.clean_runtime_containers.side_effect = lambda: order.clean()
+        context.__exit__()
+        self.assertEqual(order.mock_calls, [call.stop(), call.clean()])
+
+    @parameterized.expand([("cold", None, False), ("warm", ContainersInitializationMode.LAZY.value, True)])
+    @patch.dict("os.environ", {}, clear=True)
+    @patch("samcli.commands.local.cli_common.invoke_context.DurableRoutingEndpoint")
+    def test_endpoint_runner_keeps_the_debug_context_only_in_warm_mode(
+        self, name, warm_mode, keeps_debug_context, EndpointMock, _account
+    ):
+        context = self._context(
+            [Mock(durable_config={"ExecutionTimeout": 60})], warm_container_initialization_mode=warm_mode
+        )
+        context._debug_context = debug_context = Mock()
+        context._lambda_runtimes = {context._containers_mode: Mock()}
+
+        context._create_durable_routing_endpoint()
+
+        self.assertIs(EndpointMock.call_args.args[0].debug_context, debug_context if keeps_debug_context else None)
+        self.assertIs(context.local_lambda_runner.debug_context, debug_context)
+
+    def test_emulator_region_is_the_one_the_template_resolver_uses(self, _account):
+        # The resolver substitutes --region, else us-east-1, for AWS::Region; AWS_REGION is never read
+        for region, env, expected_region in [
+            ("eu-west-1", {"AWS_REGION": "ap-south-1"}, "eu-west-1"),
+            (None, {"AWS_REGION": "ap-south-1"}, "us-east-1"),
+            (None, {}, "us-east-1"),
+        ]:
+            with self.subTest(region=region, env=env):
+                self._check_emulator_options(region, env, expected_region)
+
+    def _check_emulator_options(self, region, env, expected_region):
+        function = Mock(durable_config={"ExecutionTimeout": 60}, functionname=None, full_path="Fn", function_id="Fn")
+        function.name = "Fn"
+        with patch.dict(os.environ, env, clear=True):
+            context = self._context([function], aws_region=region)
+            options = context._durable_emulator_options()
+        self.assertEqual(options["region"], expected_region)
+        self.assertEqual(options["account_id"], "123456789012")
+        self.assertEqual(options["function_configs"], {"Fn": {"DurableConfig": {"ExecutionTimeout": 60}}})
+
+    def test_emulator_options_use_the_session_account(self, _account):
+        context = self._context([])
+        context._global_parameter_overrides = {"AWS::AccountId": "111122223333"}
+        self.assertEqual(context._durable_emulator_options()["account_id"], "111122223333")

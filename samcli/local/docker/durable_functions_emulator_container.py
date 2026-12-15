@@ -2,12 +2,14 @@
 Container for AWS Lambda Durable Functions Emulator.
 """
 
+import hashlib
+import json
 import logging
 import os
 import time
 from http import HTTPStatus
 from pathlib import Path
-from typing import Optional
+from typing import Any, Dict, Optional, Tuple
 
 import docker
 import requests
@@ -15,6 +17,8 @@ import requests
 from samcli.commands.exceptions import UserException
 from samcli.lib.build.utils import _get_host_architecture
 from samcli.lib.clients.lambda_client import DurableFunctionsClient
+from samcli.lib.providers.provider import Function
+from samcli.lib.providers.sam_function_provider import SamFunctionProvider
 from samcli.local.docker.container_client import ContainerClient
 from samcli.local.docker.utils import (
     get_validated_container_client,
@@ -23,6 +27,51 @@ from samcli.local.docker.utils import (
 )
 
 LOG = logging.getLogger(__name__)
+
+# DurableConfig fields the emulator reads for a durable chained invoke target
+_DURABLE_CONFIG_FIELDS = ("ExecutionTimeout", "RetentionPeriodInDays")
+
+FUNCTION_CONFIGS_FLAG = "--function-configs"
+REGION_FLAG = "--local-runner-region"
+DEFAULT_ACCOUNT_ID = "123456789012"
+CONFIG_HASH_LABEL = "sam.cli.durable.config-hash"
+
+
+def _function_config_entry(function: Function) -> Dict[str, Any]:
+    """Integer fields of a durable function's DurableConfig, nothing for a regular function"""
+    if function.durable_config is None:
+        return {}
+    return {
+        "DurableConfig": {
+            field: function.durable_config[field]
+            for field in _DURABLE_CONFIG_FIELDS
+            if isinstance(function.durable_config.get(field), int)
+            and not isinstance(function.durable_config.get(field), bool)
+        }
+    }
+
+
+def build_function_configs(function_provider: SamFunctionProvider) -> Dict[str, Dict[str, Any]]:
+    """
+    Build the emulator's --function-configs value, which tells it whether a chained invoke's target is durable.
+
+    Each name the Invoke route accepts (logical ID, string FunctionName, full path and function ID) maps to the
+    function the provider resolves for it.
+    """
+    configs: Dict[str, Dict[str, Any]] = {}
+    for function in function_provider.get_all():
+        functionname = function.functionname if isinstance(function.functionname, str) else None
+        for key in (function.name, functionname, function.full_path, function.function_id):
+            if not key or key in configs:
+                continue
+            resolved = function_provider.get(key)
+            if resolved is not None:
+                configs[key] = _function_config_entry(resolved)
+    return configs
+
+
+def _canonical_json(value: Any) -> str:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"))
 
 
 class DurableFunctionsEmulatorContainer:
@@ -88,12 +137,43 @@ class DurableFunctionsEmulatorContainer:
     """
     ENV_EMULATOR_IMAGE_TAG = "DURABLE_EXECUTIONS_EMULATOR_IMAGE_TAG"
 
-    def __init__(self, container_client=None, existing_container=None, skip_pull_image=False):
+    def __init__(
+        self,
+        container_client: Optional[ContainerClient] = None,
+        existing_container: Optional[docker.models.containers.Container] = None,
+        skip_pull_image: bool = False,
+        function_configs: Optional[Dict[str, Dict[str, Any]]] = None,
+        region: Optional[str] = None,
+        account_id: Optional[str] = None,
+    ) -> None:
+        """
+        Parameters
+        ----------
+        function_configs : Optional[Dict[str, Dict[str, Any]]]
+            Functions a chained invoke can target, as build_function_configs returns them
+        region : Optional[str]
+            Region the template's ARNs resolve to
+        account_id : Optional[str]
+            Account the template's ARNs resolve to
+        """
         self._container_client_param = container_client
         self._validated_container_client: Optional[ContainerClient] = None
         self.container = existing_container
         self.lambda_client: Optional[DurableFunctionsClient] = None
         self._skip_pull_image = skip_pull_image
+        self._function_configs = function_configs
+        self._lambda_endpoint_url: Optional[str] = None
+        self._region = region
+        self._account_id = account_id or DEFAULT_ACCOUNT_ID
+
+        # The emulator reads its functions and region at start, so a running one is reused only if they match
+        self._config_hash = (
+            hashlib.sha256(
+                _canonical_json({"function_configs": function_configs, "region": region}).encode("utf-8")
+            ).hexdigest()
+            if function_configs is not None
+            else None
+        )
 
         self.port = self._get_emulator_port()
 
@@ -136,13 +216,29 @@ class DurableFunctionsEmulatorContainer:
                     wrapped_from=create_error.__class__.__name__,
                 ) from create_error
 
+    def network_address(self) -> Tuple[Optional[str], Optional[str]]:
+        """Gateway address and subnet of NETWORK_NAME, from the first IPAM entry that has both"""
+        network = self.get_or_create_network()
+        if not (network.attrs or {}).get("IPAM"):
+            network.reload()
+        for config in ((network.attrs or {}).get("IPAM") or {}).get("Config") or []:
+            gateway, subnet = (config or {}).get("Gateway"), (config or {}).get("Subnet")
+            if gateway and subnet:
+                return str(gateway), str(subnet)
+        return None, None
+
     def _is_reusable(self, container):
         """
         Whether a running emulator container can be attached to. Containers started by older SAM CLI
         versions published the emulator port on every host interface and are not on NETWORK_NAME, so
-        they are replaced instead of reused.
+        they are replaced instead of reused, as are containers whose CONFIG_HASH_LABEL does not match.
         """
         attrs = container.attrs or {}
+        if (
+            self._config_hash is not None
+            and ((attrs.get("Config") or {}).get("Labels") or {}).get(CONFIG_HASH_LABEL) != self._config_hash
+        ):
+            return False
         network_settings = attrs.get("NetworkSettings") or {}
         networks = network_settings.get("Networks") or {}
         # Docker reports the published ports in both places, but Finch on macOS leaves HostConfig empty and
@@ -319,13 +415,17 @@ class DurableFunctionsEmulatorContainer:
                 str(self.port),
                 "--log-level",
                 "DEBUG",
-                "--lambda-endpoint",
-                "http://host.docker.internal:3001",
                 "--store-type",
                 self._get_emulator_store_type(),
                 "--store-path",
                 "/tmp/.durable-executions-local/durable-executions.db",  # this is the path within the container
-            ],
+            ]
+            + (
+                [FUNCTION_CONFIGS_FLAG, _canonical_json(self._function_configs)]
+                if self._function_configs is not None
+                else []
+            )
+            + ([REGION_FLAG, self._region] if self._region is not None else []),
             name=self._container_name,
             # Only SAM CLI on this host talks to the published port; containers use NETWORK_NAME.
             ports={f"{self.port}/tcp": (self._HOST_INTERFACE, self.port)},
@@ -333,7 +433,7 @@ class DurableFunctionsEmulatorContainer:
             volumes=volumes,
             environment=self._get_emulator_environment(),
             working_dir="/tmp/.durable-executions-local",
-            extra_hosts={"host.docker.internal": "host-gateway"},
+            labels={CONFIG_HASH_LABEL: self._config_hash} if self._config_hash is not None else None,
         )
 
         # Start the container
@@ -354,6 +454,37 @@ class DurableFunctionsEmulatorContainer:
         Returns:
             bool: True if a running container was attached to, False if a new container was started
         """
+        attached = self._start_or_attach()
+        self._register_lambda_endpoint()
+        return attached
+
+    def register_lambda_endpoint(self, url: str) -> None:
+        """Register the session's routing endpoint now and on every later start or attach"""
+        self._lambda_endpoint_url = url
+        self._register_lambda_endpoint()
+
+    def _register_lambda_endpoint(self) -> None:
+        """
+        Point the emulator's routing endpoint at this session. The emulator keeps one endpoint for every
+        session on the machine, so the last session to start or attach receives new chained invokes.
+        """
+        if not self._lambda_endpoint_url:
+            return
+        url = f"http://localhost:{self.port}/lambda-endpoint"
+        try:
+            response = requests.put(url, json={"EndpointUrl": self._lambda_endpoint_url}, timeout=10)
+            response.raise_for_status()
+        except requests.exceptions.RequestException as e:
+            detail = (
+                f" - Status: {e.response.status_code}, Response: {e.response.text}" if e.response is not None else ""
+            )
+            raise UserException(
+                f"Failed to register {self._lambda_endpoint_url} with the durable functions emulator: {e}{detail}",
+                wrapped_from=e.__class__.__name__,
+            ) from e
+        LOG.debug("Registered lambda endpoint %s with the durable functions emulator", self._lambda_endpoint_url)
+
+    def _start_or_attach(self) -> bool:
         # Handle external emulator
         if self._is_external_emulator():
             self.lambda_client = DurableFunctionsClient.create(host="localhost", port=self.port)
@@ -430,7 +561,7 @@ class DurableFunctionsEmulatorContainer:
         url = f"{base_url}/start-durable-execution"
 
         payload = {
-            "AccountId": "123456789012",
+            "AccountId": self._account_id,
             "FunctionName": "function",
             "FunctionQualifier": "$LATEST",
             "ExecutionName": execution_name,

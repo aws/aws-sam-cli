@@ -137,6 +137,7 @@ class TestLocalLambdaHttpService(TestCase):
             stdout=ANY,
             stderr=None,
             function=ANY,
+            handler_invocation=False,
         )
         service_response_mock.assert_called_once_with("hello world", {"Content-Type": "application/json"}, 200)
 
@@ -171,6 +172,7 @@ class TestLocalLambdaHttpService(TestCase):
             stdout=ANY,
             stderr=None,
             function=ANY,
+            handler_invocation=False,
         )
         service_response_mock.assert_called_once_with("hello world", {"Content-Type": "application/json"}, 200)
 
@@ -207,6 +209,7 @@ class TestLocalLambdaHttpService(TestCase):
             stdout=ANY,
             stderr=None,
             function=ANY,
+            handler_invocation=False,
         )
         service_response_mock.assert_called_once_with(
             "hello world", {"Content-Type": "application/json", "X-Amz-Durable-Execution-Arn": expected_arn}, 200
@@ -306,6 +309,7 @@ class TestLocalLambdaHttpService(TestCase):
             stdout=ANY,
             stderr=None,
             function=ANY,
+            handler_invocation=False,
         )
 
         lambda_error_responses_mock.container_creation_failed.assert_called()
@@ -381,6 +385,7 @@ class TestLocalLambdaHttpService(TestCase):
             stdout=ANY,
             stderr=None,
             function=ANY,
+            handler_invocation=False,
         )
         service_response_mock.assert_called_once_with(
             "hello world", {"Content-Type": "application/json", "x-amz-function-error": "Unhandled"}, 200
@@ -414,6 +419,7 @@ class TestLocalLambdaHttpService(TestCase):
             stdout=ANY,
             stderr=None,
             function=ANY,
+            handler_invocation=False,
         )
         service_response_mock.assert_called_once_with("hello world", {"Content-Type": "application/json"}, 200)
 
@@ -451,6 +457,7 @@ class TestLocalLambdaHttpService(TestCase):
             stdout=ANY,
             stderr=None,
             function=ANY,
+            handler_invocation=False,
         )
         # For async invocation, should return empty body with 202 status and execution ARN header
         service_response_mock.assert_called_once_with(
@@ -492,6 +499,7 @@ class TestLocalLambdaHttpService(TestCase):
             stdout=ANY,
             stderr=None,
             function=ANY,
+            handler_invocation=False,
         )
         lambda_error_responses_mock.not_implemented_locally.assert_called_once_with("Dry Run invocation not supported")
         self.assertEqual(result, "error response")
@@ -831,6 +839,7 @@ class TestPathConverter(TestCase):
             stdout=ANY,
             stderr=None,
             function=ANY,
+            handler_invocation=False,
         )
         service_response_mock.assert_called_once_with("hello world", {"Content-Type": "application/json"}, 200)
 
@@ -1324,6 +1333,7 @@ class TestDurableExecutionHeaderCombination(TestCase):
             stdout=ANY,
             stderr=None,
             function=ANY,
+            handler_invocation=False,
         )
         expected_headers = {
             "Content-Type": "application/json",
@@ -1459,3 +1469,55 @@ class TestDurableArnShapeCompatibility(TestCase):
 
             self.assertEqual(response.status_code, 200)
             handler_mock.assert_called_once_with(callback_id=decoded_id)
+
+
+class TestHandlerInvocationHeader(TestCase):
+    def _service(self, durable_config, headers):
+        request_mock = Mock()
+        request_mock.get_data.return_value = b'{"DurableExecutionArn": "arn"}'
+        request_mock.args = {}
+        request_mock.headers = headers
+        local_lambda_http_service.request = request_mock
+        lambda_runner_mock = Mock()
+        lambda_runner_mock.get_function.return_value = Mock(durable_config=durable_config)
+        lambda_runner_mock.invoke.return_value = None
+        return LocalLambdaHttpService(lambda_runner=lambda_runner_mock, port=3000, host="localhost"), lambda_runner_mock
+
+    @parameterized.expand(
+        [
+            ("durable_with_marker", {"ExecutionTimeout": 60}, {"X-Dex-Handler-Invoke": "true"}, True),
+            ("durable_with_marker_any_case", {"ExecutionTimeout": 60}, {"X-Dex-Handler-Invoke": "True"}, True),
+            ("durable_without_marker", {"ExecutionTimeout": 60}, {}, False),
+            ("plain_with_marker", None, {"X-Dex-Handler-Invoke": "true"}, True),
+        ]
+    )
+    @patch("samcli.local.lambda_service.local_lambda_http_service.LocalLambdaHttpService.service_response")
+    @patch("samcli.local.lambda_service.local_lambda_http_service.LambdaOutputParser")
+    def test_marker_is_passed_to_the_runner(
+        self, name, durable_config, headers, expected, output_parser_mock, service_response_mock
+    ):
+        output_parser_mock.get_lambda_output.return_value = '{"Status": "SUCCEEDED"}', False
+        service, runner = self._service(durable_config, headers)
+
+        service._invoke_request_handler(function_name="ChildDurable")
+
+        self.assertEqual(runner.invoke.call_args.kwargs["handler_invocation"], expected)
+        service_response_mock.assert_called_once_with(
+            '{"Status": "SUCCEEDED"}', {"Content-Type": "application/json"}, 200
+        )
+
+    @patch("samcli.local.lambda_service.local_lambda_http_service.LocalLambdaHttpService.service_response")
+    @patch("samcli.local.lambda_service.local_lambda_http_service.LambdaOutputParser")
+    def test_marked_event_invocation_of_durable_function_runs_async_handler(
+        self, output_parser_mock, service_response_mock
+    ):
+        # A marked Invoke is one run of the handler; an Event one is queued like any non-durable Invoke
+        service, runner = self._service(
+            {"ExecutionTimeout": 60}, {"X-Dex-Handler-Invoke": "true", "X-Amz-Invocation-Type": "Event"}
+        )
+        service.executor = Mock()
+
+        service._invoke_request_handler(function_name="ChildDurable")
+
+        service.executor.submit.assert_called_once()
+        service_response_mock.assert_called_once_with("", {"Content-Type": "application/json"}, 202)

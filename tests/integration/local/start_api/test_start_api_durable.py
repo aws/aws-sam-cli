@@ -37,3 +37,21 @@ class TestStartApiDurable(DurableIntegBase, StartApiIntegBaseClass):
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json(), {"message": "Hello, World!"})
+
+
+@pytest.mark.xdist_group(name="durable")
+class TestStartApiDurableChainedInvoke(DurableIntegBase, StartApiIntegBaseClass):
+    @classmethod
+    def setUpClass(cls):
+        cls.test_data_path = Path(cls.integration_dir, "testdata")
+        cls.template_path = str(Path(cls.test_data_path, "durable_chained_invoke", "template.yaml"))
+        cls.build_durable_functions()
+        cls.template_path = "/" + str(cls.built_template_path.relative_to(cls.integration_dir))
+        super().setUpClass()
+
+    @pytest.mark.timeout(timeout=600, method="thread")
+    def test_chained_invokes_of_durable_and_regular_functions(self):
+        response = requests.post(f"http://127.0.0.1:{self.port}/parent", json={"n": 4}, timeout=300)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"n": 4, "durable": {"squared": 16}, "plain": {"plus_one": 5}})

@@ -20,6 +20,7 @@ from samcli.commands.local.cli_common.user_exceptions import DebugContextExcepti
 from samcli.commands.local.lib.debug_context import DebugContext
 from samcli.commands.local.lib.local_lambda import LocalLambdaRunner
 from samcli.lib.cfn_language_extensions.sam_integration import resolve_language_extensions_enabled
+from samcli.lib.intrinsic_resolver.intrinsics_symbol_table import IntrinsicsSymbolTable
 from samcli.lib.providers.provider import Function, Stack
 from samcli.lib.providers.sam_function_provider import RefreshableSamFunctionProvider, SamFunctionProvider
 from samcli.lib.providers.sam_stack_provider import SamLocalStackProvider
@@ -29,9 +30,14 @@ from samcli.lib.utils.boto_utils import get_boto_client_provider_with_config
 from samcli.lib.utils.packagetype import ZIP
 from samcli.lib.utils.stream_writer import StreamWriter
 from samcli.local.docker.container_client import ContainerClient
+from samcli.local.docker.durable_functions_emulator_container import (
+    DurableFunctionsEmulatorContainer,
+    build_function_configs,
+)
 from samcli.local.docker.exceptions import ContainerNotStartableException, PortAlreadyInUse
 from samcli.local.docker.lambda_image import LambdaImage
 from samcli.local.docker.manager import ContainerManager
+from samcli.local.lambda_service.durable_routing_endpoint import DurableRoutingEndpoint
 from samcli.local.lambdafn.exceptions import FunctionNotFound
 from samcli.local.lambdafn.runtime import LambdaRuntime, WarmLambdaRuntime
 from samcli.local.layers.layer_downloader import LayerDownloader
@@ -246,6 +252,7 @@ class InvokeContext:
         self._layers_downloader: Optional[LayerDownloader] = None
         self._container_manager: Optional[ContainerManager] = None
         self._lambda_runtimes: Optional[Dict[ContainersMode, LambdaRuntime]] = None
+        self._durable_routing_endpoint: Optional[DurableRoutingEndpoint] = None
 
         self._local_lambda_runner: Optional[LocalLambdaRunner] = None
         self._initialized_container_ids: List[str] = []
@@ -334,6 +341,8 @@ class InvokeContext:
             self._docker_network, self._skip_pull_image, self._shutdown
         )
 
+        self._create_durable_routing_endpoint()
+
         # initialize all lambda function containers upfront
         if self._containers_initializing_mode == ContainersInitializationMode.EAGER:
             self._initialized_container_ids = self._initialize_all_functions_containers()
@@ -358,12 +367,51 @@ class InvokeContext:
             self._log_file_handle.close()
             self._log_file_handle = None
 
+        # Stop serving chained invokes before their containers are removed
+        if self._durable_routing_endpoint:
+            self._durable_routing_endpoint.stop()
+            self._durable_routing_endpoint = None
+
         if self._containers_mode == ContainersMode.WARM:
             self._clean_running_containers_and_related_resources()
 
         # Clean up durable execution resources if lambda runtime was initialized
         if self._lambda_runtimes:
             self.lambda_runtime.clean_runtime_containers()
+
+    def _has_durable_function(self) -> bool:
+        return any(function.durable_config is not None for function in self._function_provider.get_all())
+
+    def _durable_emulator_options(self) -> Dict[str, Any]:
+        """
+        Template's functions, and the region and account its ARNs resolve to, which the emulator needs to
+        accept a chained invoke's target
+        """
+        overrides = self._global_parameter_overrides or {}
+        defaults = IntrinsicsSymbolTable.DEFAULT_PSEUDO_PARAM_VALUES
+        return {
+            "function_configs": build_function_configs(self._function_provider),
+            "region": overrides.get(IntrinsicsSymbolTable.AWS_REGION) or defaults[IntrinsicsSymbolTable.AWS_REGION],
+            "account_id": overrides.get(IntrinsicsSymbolTable.AWS_ACCOUNT_ID)
+            or defaults[IntrinsicsSymbolTable.AWS_ACCOUNT_ID],
+        }
+
+    def _create_durable_routing_endpoint(self) -> None:
+        """
+        Create the endpoint the durable functions emulator sends chained invokes to. The runtime binds it
+        when it starts the emulator. An external emulator is not managed by SAM CLI.
+        """
+        if not self._has_durable_function():
+            return
+        if os.environ.get(DurableFunctionsEmulatorContainer.ENV_EXTERNAL_EMULATOR_PORT):
+            return
+        # In cold mode every invoke creates a container, so a chained target with the debug settings would publish
+        # the debug port a second time. In warm mode they are kept, so the debug function keeps its container.
+        debug_context = self._debug_context if self._containers_mode == ContainersMode.WARM else None
+        self._durable_routing_endpoint = DurableRoutingEndpoint(
+            self._create_local_lambda_runner(debug_context), stderr=self.stderr
+        )
+        self.lambda_runtime.durable_routing_endpoint = self._durable_routing_endpoint
 
     def _initialize_all_functions_containers(self) -> List[str]:
         """
@@ -702,6 +750,7 @@ class InvokeContext:
             image_builder = LambdaImage(
                 layer_downloader, self._skip_pull_image, self._force_image_build, invoke_images=self._invoke_images
             )
+            durable_emulator_options = self._durable_emulator_options() if self._has_durable_function() else None
             self._lambda_runtimes = {
                 ContainersMode.WARM: WarmLambdaRuntime(
                     self._container_manager,
@@ -709,12 +758,14 @@ class InvokeContext:
                     mount_symlinks=self._mount_symlinks,
                     no_mem_limit=self._no_mem_limit,
                     no_watch=self._no_watch,
+                    durable_emulator_options=durable_emulator_options,
                 ),
                 ContainersMode.COLD: LambdaRuntime(
                     self._container_manager,
                     image_builder,
                     mount_symlinks=self._mount_symlinks,
                     no_mem_limit=self._no_mem_limit,
+                    durable_emulator_options=durable_emulator_options,
                 ),
             }
         return self._lambda_runtimes[self._containers_mode]
@@ -730,9 +781,13 @@ class InvokeContext:
         if self._local_lambda_runner:
             return self._local_lambda_runner
 
+        self._local_lambda_runner = self._create_local_lambda_runner(self._debug_context)
+        return self._local_lambda_runner
+
+    def _create_local_lambda_runner(self, debug_context: Optional[DebugContext]) -> LocalLambdaRunner:
         real_path = str(os.path.dirname(os.path.abspath(self._template_file)))
 
-        self._local_lambda_runner = LocalLambdaRunner(
+        return LocalLambdaRunner(
             local_runtime=self.lambda_runtime,
             function_provider=self._function_provider,
             cwd=self.get_cwd(),
@@ -740,13 +795,12 @@ class InvokeContext:
             aws_profile=self._aws_profile,
             aws_region=self._aws_region,
             env_vars_values=self._env_vars_value,
-            debug_context=self._debug_context,
+            debug_context=debug_context,
             container_host=self._container_host,
             container_host_interface=self._container_host_interface,
             extra_hosts=self._extra_hosts,
             container_dns=self._container_dns,
         )
-        return self._local_lambda_runner
 
     @property
     def initialized_container_ids(self) -> List[str]:
