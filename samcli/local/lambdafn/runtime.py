@@ -39,7 +39,9 @@ class LambdaRuntime:
 
     SUPPORTED_ARCHIVE_EXTENSIONS = (".zip", ".jar", ".ZIP", ".JAR")
 
-    def __init__(self, container_manager, image_builder, mount_symlinks=False, no_mem_limit=False):
+    def __init__(
+        self, container_manager, image_builder, mount_symlinks=False, no_mem_limit=False, durable_emulator_options=None
+    ):
         """
         Initialize the Local Lambda runtime
 
@@ -51,6 +53,8 @@ class LambdaRuntime:
             Instance of the LambdaImage class that can create am image
         mount_symlinks bool
             Optional. True is symlinks should be mounted in the container
+        durable_emulator_options Dict[str, Any]
+            Optional. Keyword arguments for DurableFunctionsEmulatorContainer
         """
         self._container_manager = container_manager
         self._container = None  # Track current container
@@ -66,6 +70,11 @@ class LambdaRuntime:
         reattachment mechanism so that each instance is using the same underlying container.
         """
         self._durable_execution_emulator_container = None
+        self._durable_emulator_options = durable_emulator_options or {}
+        # Endpoint the emulator sends chained invokes to, bound when the emulator starts
+        self.durable_routing_endpoint = None
+        self._durable_routing_url: Optional[str] = None
+        self._durable_routing_registered = False
         # Warm containers are created in parallel, and only one of them may start the emulator
         self._emulator_lock = threading.Lock()
 
@@ -252,6 +261,7 @@ class LambdaRuntime:
         tenant_id=None,
         invocation_type: str = "RequestResponse",
         durable_execution_name: Optional[str] = None,
+        handler_invocation: bool = False,
         debug_context=None,
         stdout: Optional[StreamWriter] = None,
         stderr: Optional[StreamWriter] = None,
@@ -328,6 +338,8 @@ class LambdaRuntime:
                     start_timer=start_timer,
                     durable_execution_name=durable_execution_name,
                     invocation_type=invocation_type,
+                    tenant_id=tenant_id,
+                    handler_invocation=handler_invocation,
                 )
             else:
                 # Only RequestResponse supported for regular Lambda functions
@@ -511,11 +523,21 @@ class LambdaRuntime:
             if self._durable_execution_emulator_container is None:
                 emulator_container = DurableFunctionsEmulatorContainer(
                     skip_pull_image=self._container_manager.skip_pull_image,
+                    **self._durable_emulator_options,
                 )
                 emulator_container.start_or_attach()
                 # Only share the emulator once it started, so a failed start is retried by the next caller
                 self._durable_execution_emulator_container = emulator_container
                 LOG.debug("Created and started durable functions emulator container")
+            # A failed bind or registration is retried by the next caller
+            if self.durable_routing_endpoint is not None and not self._durable_routing_registered:
+                if self._durable_routing_url is None:
+                    # Some engines create the network's gateway only when the emulator joins it
+                    self._durable_routing_url = self.durable_routing_endpoint.bind(
+                        *self._durable_execution_emulator_container.network_address()
+                    )
+                self._durable_execution_emulator_container.register_lambda_endpoint(self._durable_routing_url)
+                self._durable_routing_registered = True
             return self._durable_execution_emulator_container
 
     def clean_runtime_containers(self):
@@ -551,7 +573,14 @@ class WarmLambdaRuntime(LambdaRuntime):
     """
 
     def __init__(
-        self, container_manager, image_builder, observer=None, mount_symlinks=False, no_mem_limit=False, no_watch=False
+        self,
+        container_manager,
+        image_builder,
+        observer=None,
+        mount_symlinks=False,
+        no_mem_limit=False,
+        no_watch=False,
+        durable_emulator_options=None,
     ):
         """
         Initialize the Local Lambda runtime
@@ -581,7 +610,13 @@ class WarmLambdaRuntime(LambdaRuntime):
         else:
             self._observer = observer if observer else LambdaFunctionObserver(self._on_code_change)
 
-        super().__init__(container_manager, image_builder, mount_symlinks=mount_symlinks, no_mem_limit=no_mem_limit)
+        super().__init__(
+            container_manager,
+            image_builder,
+            mount_symlinks=mount_symlinks,
+            no_mem_limit=no_mem_limit,
+            durable_emulator_options=durable_emulator_options,
+        )
 
     def create(
         self,
@@ -719,8 +754,13 @@ class WarmLambdaRuntime(LambdaRuntime):
             LOG.info("Execution of function %s was interrupted", function_full_path)
 
         if is_debugging:
-            LOG.debug("Setting up SIGTERM interrupt handler")
-            signal.signal(signal.SIGTERM, signal_handler)
+            # Python registers signal handlers only on the main thread. Chained invokes run on the durable routing
+            # endpoint's worker threads.
+            if threading.current_thread() is threading.main_thread():
+                LOG.debug("Setting up SIGTERM interrupt handler")
+                signal.signal(signal.SIGTERM, signal_handler)
+            else:
+                LOG.debug("Not setting up SIGTERM interrupt handler outside the main thread")
             return None
 
         return start_timer

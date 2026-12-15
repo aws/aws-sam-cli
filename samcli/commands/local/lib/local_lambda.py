@@ -186,6 +186,7 @@ class LocalLambdaRunner:
         invocation_type: str = "RequestResponse",
         durable_execution_name: Optional[str] = None,
         function: Optional[Function] = None,
+        handler_invocation: bool = False,
     ) -> Optional[Dict[str, str]]:
         """
         Find the Lambda function with given name and invoke it. Pass the given event to the function and return
@@ -207,6 +208,8 @@ class LocalLambdaRunner:
             To use instead of the runtime specified in the function configuration
         durable_execution_name: str
             Optional name for the durable execution (for durable functions only)
+        handler_invocation: bool
+            Run a durable function's handler once for the durable functions emulator, without starting an execution
 
         Returns
         -------
@@ -242,6 +245,7 @@ class LocalLambdaRunner:
                 tenant_id,
                 invocation_type=invocation_type,
                 durable_execution_name=durable_execution_name,
+                handler_invocation=handler_invocation,
                 debug_context=self.debug_context,
                 stdout=stdout,
                 stderr=stderr,

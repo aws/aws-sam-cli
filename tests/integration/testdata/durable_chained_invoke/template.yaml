@@ -1,0 +1,53 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: Durable functions that chain invokes with context.invoke
+
+Globals:
+  Function:
+    CodeUri: functions
+    Runtime: python3.13
+    Timeout: 30
+
+Resources:
+  Parent:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: chained_invoke.parent
+      DurableConfig:
+        ExecutionTimeout: 300
+        RetentionPeriodInDays: 7
+      Events:
+        ParentApi:
+          Type: Api
+          Properties:
+            Path: /parent
+            Method: post
+
+  ChildDurable:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: chained_invoke.child_durable
+      DurableConfig:
+        ExecutionTimeout: 120
+        RetentionPeriodInDays: 7
+
+  ChildPlain:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: chained_invoke.child_plain
+
+  ChildPlainRaise:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: chained_invoke.child_plain_raise
+
+  Caller:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: chained_invoke.caller
+      DurableConfig:
+        ExecutionTimeout: 300
+        RetentionPeriodInDays: 7
+      Environment:
+        Variables:
+          TARGET_ARN: !GetAtt ChildPlain.Arn

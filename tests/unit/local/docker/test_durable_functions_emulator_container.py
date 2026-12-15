@@ -2,11 +2,13 @@
 Unit tests for DurableFunctionsEmulatorContainer
 """
 
+import hashlib
+import json
 import os
 import time
 from pathlib import Path
 from unittest import TestCase
-from unittest.mock import Mock, patch, mock_open
+from unittest.mock import Mock, call, patch, mock_open
 from parameterized import parameterized
 
 import docker
@@ -14,12 +16,21 @@ import requests
 from click import ClickException
 
 from samcli.commands.exceptions import UserException
-from samcli.local.docker.durable_functions_emulator_container import DurableFunctionsEmulatorContainer
+from samcli.local.docker.durable_functions_emulator_container import (
+    CONFIG_HASH_LABEL,
+    DurableFunctionsEmulatorContainer,
+    build_function_configs,
+)
 from samcli.local.docker.utils import to_posix_path
 
 REUSABLE_CONTAINER_ATTRS = {
     "NetworkSettings": {"Networks": {"sam-durable-execution": {}}},
     "HostConfig": {"PortBindings": {"9014/tcp": [{"HostIp": "127.0.0.1", "HostPort": "9014"}]}},
+}
+# Started by an older SAM CLI: not on the network, port published on every interface
+OUTDATED_CONTAINER_ATTRS = {
+    "NetworkSettings": {"Networks": {"bridge": {}}},
+    "HostConfig": {"PortBindings": {"9014/tcp": [{"HostIp": "0.0.0.0", "HostPort": "9014"}]}},
 }
 
 
@@ -506,8 +517,10 @@ class TestDurableFunctionsEmulatorContainer(TestCase):
             self.assertEqual(volumes[expected_volume_key]["bind"], "/tmp/.durable-executions-local")
             self.assertEqual(volumes[expected_volume_key]["mode"], "rw")
 
-            # Verify networking
-            self.assertEqual(call_args.kwargs["extra_hosts"], {"host.docker.internal": "host-gateway"})
+            # Verify networking: the emulator makes no call to the host by name, so it gets no host alias
+            self.assertNotIn("extra_hosts", call_args.kwargs)
+            self.assertNotIn("--lambda-endpoint", call_args.kwargs["command"])
+            self.assertNotIn("--function-configs", call_args.kwargs["command"])
 
             # Verify directory creation
             mock_makedirs.assert_called_once_with(expected_data_dir, exist_ok=True)
@@ -851,3 +864,211 @@ class TestDurableFunctionsEmulatorContainer(TestCase):
 
         self.assertTrue(any("Skipping pulling new emulator image" in msg for msg in log.output))
         self.mock_container_client.pull_image_and_wait.assert_not_called()
+
+
+def _function(name, functionname=None, full_path=None, function_id=None, durable_config=None):
+    function = Mock()
+    function.name = name
+    function.functionname = functionname
+    function.full_path = full_path or name
+    function.function_id = function_id or name
+    function.durable_config = durable_config
+    return function
+
+
+class _Provider:
+    """Resolves names the way SamFunctionProvider.get does: full path, then function ID, name or FunctionName."""
+
+    def __init__(self, functions, unresolved=()):
+        self._functions = functions
+        self._unresolved = set(unresolved)
+
+    def get_all(self):
+        return iter(self._functions)
+
+    def get(self, key):
+        if key in self._unresolved:
+            return None
+        for function in self._functions:
+            if key == function.full_path:
+                return function
+        for function in self._functions:
+            if key in (function.function_id, function.name, function.functionname):
+                return function
+        return None
+
+
+CONFIGS = {"Child": {}, "Parent": {"DurableConfig": {"ExecutionTimeout": 60}}}
+
+
+def _running(labels=None, base=REUSABLE_CONTAINER_ATTRS):
+    container = Mock()
+    container.status = "running"
+    container.attrs = {**base, "Config": {"Cmd": ["dex-local-runner"], "Labels": labels or {}}}
+    return container
+
+
+class TestChainedInvokeSupport(TestCase):
+    def setUp(self):
+        self.client = Mock()
+        self.env_patcher = patch.dict(os.environ, {}, clear=True)
+        self.env_patcher.start()
+
+    def tearDown(self):
+        self.env_patcher.stop()
+
+    def _emulator(self, **kwargs):
+        return DurableFunctionsEmulatorContainer(container_client=self.client, **kwargs)
+
+    def _hash(self, **kwargs):
+        return self._emulator(**kwargs)._config_hash
+
+    def test_build_function_configs_lists_every_identifier(self):
+        configs = build_function_configs(
+            _Provider(
+                [
+                    _function("Parent", durable_config={"ExecutionTimeout": 60, "RetentionPeriodInDays": {"Ref": "X"}}),
+                    _function("Child", functionname="child-fn", full_path="Nested/Child", function_id="ChildId"),
+                    _function("Flag", durable_config={"ExecutionTimeout": True}),
+                    _function("Intrinsic", functionname={"Fn::Sub": "x"}),
+                ]
+            )
+        )
+        self.assertEqual(
+            configs,
+            {
+                "Parent": {"DurableConfig": {"ExecutionTimeout": 60}},
+                "Child": {},
+                "child-fn": {},
+                "Nested/Child": {},
+                "ChildId": {},
+                "Flag": {"DurableConfig": {}},
+                "Intrinsic": {},
+            },
+        )
+
+    def test_build_function_configs_maps_each_key_to_the_function_the_provider_resolves(self):
+        # The plain function's FunctionName is the durable function's logical ID: the Invoke route runs the
+        # durable one for that name, so the emulator must treat the name as durable too
+        durable = _function("Shared", durable_config={"ExecutionTimeout": 60})
+        plain = _function("Plain", functionname="Shared")
+        configs = build_function_configs(_Provider([plain, durable]))
+        self.assertEqual(configs["Shared"], {"DurableConfig": {"ExecutionTimeout": 60}})
+        self.assertEqual(configs["Plain"], {})
+
+    def test_build_function_configs_skips_unresolved_keys(self):
+        configs = build_function_configs(_Provider([_function("A", functionname="a-fn")], unresolved={"a-fn"}))
+        self.assertEqual(configs, {"A": {}})
+
+    @patch("samcli.local.docker.durable_functions_emulator_container.os.makedirs")
+    def test_command_carries_function_configs_region_and_label(self, _makedirs):
+        emulator = self._emulator(function_configs=CONFIGS, region="eu-west-1")
+        emulator._pull_image_if_needed = Mock()
+        emulator._wait_for_ready = Mock()
+        emulator.start()
+        kwargs = self.client.containers.create.call_args.kwargs
+        command = kwargs["command"]
+        index = command.index("--function-configs")
+        self.assertEqual(json.loads(command[index + 1]), CONFIGS)
+        self.assertEqual(command[command.index("--local-runner-region") + 1], "eu-west-1")
+        self.assertNotIn("--lambda-endpoint", command)
+        self.assertNotIn("extra_hosts", kwargs)
+        self.assertEqual(kwargs["labels"], {CONFIG_HASH_LABEL: emulator._config_hash})
+
+    @patch("samcli.local.docker.durable_functions_emulator_container.os.makedirs")
+    def test_instance_without_configs_sets_no_label(self, _makedirs):
+        emulator = self._emulator()
+        emulator._pull_image_if_needed = Mock()
+        emulator._wait_for_ready = Mock()
+        emulator.start()
+        self.assertIsNone(self.client.containers.create.call_args.kwargs["labels"])
+
+    def test_config_hash_is_sha256_of_canonical_configs_and_region(self):
+        expected = hashlib.sha256(
+            json.dumps(
+                {"function_configs": CONFIGS, "region": "us-east-1"}, sort_keys=True, separators=(",", ":")
+            ).encode()
+        ).hexdigest()
+        self.assertEqual(self._hash(function_configs=CONFIGS, region="us-east-1"), expected)
+        reordered = {"Parent": {"DurableConfig": {"ExecutionTimeout": 60}}, "Child": {}}
+        self.assertEqual(self._hash(function_configs=reordered, region="us-east-1"), expected)
+        self.assertNotEqual(self._hash(function_configs=CONFIGS, region="eu-west-1"), expected)
+        self.assertNotEqual(self._hash(function_configs={"Child": {}}, region="us-east-1"), expected)
+        self.assertIsNone(self._hash())
+
+    def test_reusable_requires_the_same_config_hash(self):
+        emulator = self._emulator(function_configs=CONFIGS, region="us-east-1")
+        self.assertTrue(emulator._is_reusable(_running({CONFIG_HASH_LABEL: emulator._config_hash})))
+        self.assertFalse(emulator._is_reusable(_running({CONFIG_HASH_LABEL: "0" * 64})))
+        self.assertFalse(emulator._is_reusable(_running()))
+        self.assertFalse(
+            emulator._is_reusable(_running({CONFIG_HASH_LABEL: emulator._config_hash}, base=OUTDATED_CONTAINER_ATTRS))
+        )
+
+    def test_instance_without_configs_keeps_the_network_rule(self):
+        # sam local execution and sam local callback attach to any emulator on the network
+        emulator = self._emulator()
+        self.assertTrue(emulator._is_reusable(_running({CONFIG_HASH_LABEL: "0" * 64})))
+        self.assertTrue(emulator._is_reusable(_running()))
+
+    @patch("samcli.local.docker.durable_functions_emulator_container.DurableFunctionsClient")
+    @patch("samcli.local.docker.durable_functions_emulator_container.requests.put")
+    def test_registered_endpoint_is_registered_again_on_every_attach(self, mock_put, _client):
+        emulator = self._emulator(function_configs=CONFIGS)
+        self.client.containers.get.return_value = _running({CONFIG_HASH_LABEL: emulator._config_hash})
+        self.assertTrue(emulator.start_or_attach())
+        mock_put.assert_not_called()
+        emulator.register_lambda_endpoint("http://240.0.0.1:4567")
+        self.assertTrue(emulator.start_or_attach())
+        expected = call(
+            "http://localhost:9014/lambda-endpoint", json={"EndpointUrl": "http://240.0.0.1:4567"}, timeout=10
+        )
+        self.assertEqual(mock_put.call_args_list, [expected, expected])
+
+    @patch("samcli.local.docker.durable_functions_emulator_container.requests.put")
+    def test_start_registers_the_lambda_endpoint(self, mock_put):
+        self.client.containers.get.side_effect = docker.errors.NotFound("none")
+        emulator = self._emulator(function_configs=CONFIGS)
+        emulator.register_lambda_endpoint("http://240.0.0.1:4567")
+        emulator.start = Mock()
+        self.assertFalse(emulator.start_or_attach())
+        emulator.start.assert_called_once()
+        self.assertEqual(mock_put.call_count, 2)
+
+    @patch("samcli.local.docker.durable_functions_emulator_container.requests.put")
+    def test_failed_registration_is_an_error(self, mock_put):
+        response = Mock(status_code=400, text="bad")
+        mock_put.return_value.raise_for_status.side_effect = requests.exceptions.HTTPError("400", response=response)
+        with self.assertRaises(UserException) as raised:
+            self._emulator(function_configs=CONFIGS).register_lambda_endpoint("http://240.0.0.1:4567")
+        self.assertIn("Status: 400, Response: bad", str(raised.exception))
+
+    @patch("samcli.local.docker.durable_functions_emulator_container.requests.put")
+    def test_unreachable_emulator_on_registration_is_an_error(self, mock_put):
+        mock_put.side_effect = requests.exceptions.ConnectionError("refused")
+        with self.assertRaises(UserException):
+            self._emulator(function_configs=CONFIGS).register_lambda_endpoint("http://240.0.0.1:4567")
+
+    @patch("samcli.local.docker.durable_functions_emulator_container.requests.post")
+    def test_start_request_uses_the_account(self, mock_post):
+        self._emulator(account_id="111122223333").start_durable_execution("n", "{}", "http://fn:8080", {})
+        self.assertEqual(mock_post.call_args.kwargs["json"]["AccountId"], "111122223333")
+        self._emulator().start_durable_execution("n", "{}", "http://fn:8080", {})
+        self.assertEqual(mock_post.call_args.kwargs["json"]["AccountId"], "123456789012")
+
+    def test_network_address(self):
+        network = Mock()
+        network.attrs = {"IPAM": {"Config": [{"Subnet": "240.11.2.0/24", "Gateway": "240.11.2.1"}]}}
+        self.client.networks.get.return_value = network
+        self.assertEqual(self._emulator().network_address(), ("240.11.2.1", "240.11.2.0/24"))
+        network.attrs = {"IPAM": {"Config": [{"Subnet": "240.11.2.0/24"}]}}
+        self.assertEqual(self._emulator().network_address(), (None, None))
+
+    def test_network_address_reloads_a_network_without_ipam(self):
+        network = Mock(attrs={})
+        network.reload.side_effect = lambda: setattr(
+            network, "attrs", {"IPAM": {"Config": [{"Subnet": "240.11.2.0/24", "Gateway": "240.11.2.1"}]}}
+        )
+        self.client.networks.get.return_value = network
+        self.assertEqual(self._emulator().network_address(), ("240.11.2.1", "240.11.2.0/24"))
+        network.reload.assert_called_once_with()
