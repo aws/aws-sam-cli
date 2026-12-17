@@ -678,7 +678,11 @@ class LocalApigwService(BaseLocalService):
 
         # check for LambdaAuthorizer since that is the only authorizer we currently support
         if isinstance(lambda_authorizer, LambdaAuthorizer) and not self._valid_identity_sources(request, route):
-            return ServiceErrorResponses.missing_lambda_auth_identity_sources()
+            missing_identity_sources_error = ServiceErrorResponses.missing_lambda_auth_identity_sources()
+            # Add CORS headers to the authorizer failure response, like API Gateway does for
+            # HTTP APIs. https://github.com/aws/aws-sam-cli/issues/9087
+            missing_identity_sources_error.headers.update(cors_headers)
+            return missing_identity_sources_error
 
         try:
             route_lambda_event = self._generate_lambda_event(request, route, method, endpoint)
@@ -732,6 +736,9 @@ class LocalApigwService(BaseLocalService):
                 #
                 # Note that returning within a finally block will have the effect of swallowing
                 # any reraised exceptions.
+                # Add CORS headers to the authorizer failure response, like API Gateway does for
+                # HTTP APIs. https://github.com/aws/aws-sam-cli/issues/9087
+                auth_service_error.headers.update(cors_headers)
                 return auth_service_error
 
         endpoint_service_error = None
