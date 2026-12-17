@@ -250,3 +250,94 @@ class TestOverridePermissions(TestCase):
         _override_permissions(path="./home", permission=None)
 
         os_patch.chmod.assert_not_called()
+
+
+class TestUnzipPathCollisions(TestCase):
+    """
+    Archives built with some Java build tools contain both a directory entry
+    ("LICENSE/") and a file entry ("LICENSE") for the same path. The file entry
+    must survive instead of being silently dropped (issue #6263).
+    """
+
+    LICENSE_TEXT = "Apache License, Version 2.0"
+
+    @contextmanager
+    def zip_dir_then_file(self):
+        name = mkdtemp()
+        try:
+            zip_path = os.path.join(name, "app.jar")
+            with zipfile.ZipFile(zip_path, "w") as z:
+                z.writestr(zipfile.ZipInfo("LICENSE/"), "")
+                z.writestr("LICENSE", self.LICENSE_TEXT)
+            yield zip_path
+        finally:
+            shutil.rmtree(name)
+
+    @contextmanager
+    def zip_file_then_dir(self):
+        name = mkdtemp()
+        try:
+            zip_path = os.path.join(name, "app.jar")
+            with zipfile.ZipFile(zip_path, "w") as z:
+                z.writestr("LICENSE", self.LICENSE_TEXT)
+                z.writestr(zipfile.ZipInfo("LICENSE/"), "")
+            yield zip_path
+        finally:
+            shutil.rmtree(name)
+
+    def test_unzip_extracts_file_entry_colliding_with_directory_entry(self):
+        with self.zip_dir_then_file() as zip_path:
+            output_dir = mkdtemp()
+            try:
+                unzip(zip_path, output_dir)
+
+                license_path = os.path.join(output_dir, "LICENSE")
+                self.assertTrue(os.path.isfile(license_path))
+                self.assertEqual(open(license_path).read(), self.LICENSE_TEXT)
+            finally:
+                shutil.rmtree(output_dir)
+
+    def test_unzip_keeps_file_entry_colliding_with_later_directory_entry(self):
+        with self.zip_file_then_dir() as zip_path:
+            output_dir = mkdtemp()
+            try:
+                unzip(zip_path, output_dir)
+
+                license_path = os.path.join(output_dir, "LICENSE")
+                self.assertTrue(os.path.isfile(license_path))
+                self.assertEqual(open(license_path).read(), self.LICENSE_TEXT)
+            finally:
+                shutil.rmtree(output_dir)
+
+    def test_unzip_skips_file_entry_colliding_with_non_empty_directory(self):
+        # A pre-existing non-empty directory must never be removed to make room
+        # for a file entry with the same name.
+        name = mkdtemp()
+        try:
+            zip_path = os.path.join(name, "app.jar")
+            with zipfile.ZipFile(zip_path, "w") as z:
+                # only a file entry, to isolate the collision handling
+                z.writestr("LICENSE", self.LICENSE_TEXT)
+                # also exercise the directory entry with realistic permissions,
+                # like the ones emitted by Java build tools
+                dir_info = zipfile.ZipInfo("LICENSE/")
+                dir_info.external_attr = 0o40755 << 16
+                z.writestr(dir_info, "")
+
+            output_dir = mkdtemp()
+            try:
+                colliding_dir = os.path.join(output_dir, "LICENSE")
+                os.makedirs(colliding_dir)
+                existing_file = os.path.join(colliding_dir, "notices.txt")
+                with open(existing_file, "w") as fd:
+                    fd.write("do not lose me")
+
+                unzip(zip_path, output_dir)
+
+                self.assertTrue(os.path.isdir(colliding_dir))
+                self.assertTrue(os.path.isfile(existing_file))
+                self.assertEqual(open(existing_file).read(), "do not lose me")
+            finally:
+                shutil.rmtree(output_dir)
+        finally:
+            shutil.rmtree(name)
