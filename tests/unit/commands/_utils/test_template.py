@@ -48,7 +48,7 @@ class Test_get_template_data(TestCase):
     def test_must_read_file_and_parse(self, pathlib_mock, yaml_parse_mock):
         filename = "filename"
         file_data = "contents of the file"
-        parse_result = "parse result"
+        parse_result = {"Resources": {}}
 
         pathlib_mock.Path.return_value.exists.return_value = True  # Fake that the file exists
 
@@ -62,6 +62,45 @@ class Test_get_template_data(TestCase):
 
         m.assert_called_with(filename, "r", encoding="utf-8")
         yaml_parse_mock.assert_called_with(file_data)
+
+    @parameterized.expand([param(["not", "a", "mapping"], "list"), param("just a string", "str")])
+    @patch("samcli.commands._utils.template.yaml_parse")
+    @patch("samcli.commands._utils.template.pathlib")
+    def test_must_raise_on_non_object_template(self, parse_result, expected_type, pathlib_mock, yaml_parse_mock):
+        filename = "filename"
+
+        pathlib_mock.Path.return_value.exists.return_value = True
+
+        m = mock_open(read_data="contents of the file")
+        yaml_parse_mock.return_value = parse_result
+
+        with patch("samcli.commands._utils.template.open", m):
+            with self.assertRaises(TemplateFailedParsingException) as ex_ctx:
+                get_template_data(filename)
+
+        self.assertEqual(
+            str(ex_ctx.exception),
+            "Template at {} must be a JSON or YAML object, found {}".format(filename, expected_type),
+        )
+
+    @patch("samcli.commands._utils.template.yaml_parse")
+    @patch("samcli.commands._utils.template.pathlib")
+    def test_must_raise_on_empty_template(self, pathlib_mock, yaml_parse_mock):
+        filename = "filename"
+
+        pathlib_mock.Path.return_value.exists.return_value = True
+
+        m = mock_open(read_data="")
+        yaml_parse_mock.return_value = None
+
+        with patch("samcli.commands._utils.template.open", m):
+            with self.assertRaises(TemplateFailedParsingException) as ex_ctx:
+                get_template_data(filename)
+
+        self.assertEqual(
+            str(ex_ctx.exception),
+            "Template at {} must be a JSON or YAML object, found an empty document".format(filename),
+        )
 
     @patch("samcli.commands._utils.template.yaml_parse")
     @patch("samcli.commands._utils.template.pathlib")
@@ -158,7 +197,7 @@ class Test_get_template_data(TestCase):
     def test_must_read_file_with_non_utf8_encoding(self, pathlib_mock, yaml_parse_mock):
         filename = "filename"
         file_data = "utf-8 😐"
-        parse_result = "parse result"
+        parse_result = {"Resources": {}}
         default_locale_encoding = "cp932"
 
         pathlib_mock.Path.return_value.exists.return_value = True  # Fake that the file exists
