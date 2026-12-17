@@ -100,6 +100,21 @@ class TestService_construct_event(TestCase):
         self.assertEqual(actual_event_json["body"], base64_body)
         self.assertEqual(actual_event_json["isBase64Encoded"], True)
 
+    def test_construct_event_with_binary_data_not_in_binary_types(self):
+        # Bodies that are not valid UTF-8 (e.g. a file uploaded with
+        # multipart/form-data) must be base64-encoded with isBase64Encoded=True,
+        # like API Gateway does, instead of raising UnicodeDecodeError.
+        # See https://github.com/aws/aws-sam-cli/issues/7927
+        binary_body = b"%PDF-1.4 fake pdf body \xb5\x9c"  # invalid UTF-8
+        self.request_mock.get_data.return_value = binary_body
+        self.request_mock.mimetype = "multipart/form-data"
+
+        actual_event_json = construct_v1_event(self.request_mock, 3000, binary_types=[])
+        self.validate_request_context_and_remove_request_time_data(actual_event_json)
+
+        self.assertEqual(actual_event_json["body"], base64.b64encode(binary_body).decode("utf-8"))
+        self.assertEqual(actual_event_json["isBase64Encoded"], True)
+
     def test_event_headers_with_empty_list(self):
         request_mock = Mock()
         headers_mock = Mock()
@@ -295,6 +310,30 @@ class TestService_construct_event_http(TestCase):
 
         self.request_mock.get_data.return_value = binary_body
         self.expected_dict["body"] = base64_body
+        self.expected_dict["isBase64Encoded"] = True
+        self.maxDiff = None
+
+        actual_event_dict = construct_v2_event_http(
+            self.request_mock,
+            3000,
+            binary_types=[],
+            route_key="GET /endpoint",
+            request_time_epoch=self.request_time_epoch,
+            request_time=self.request_time,
+        )
+        self.assertEqual(len(actual_event_dict["requestContext"]["requestId"]), 36)
+        actual_event_dict["requestContext"]["requestId"] = ""
+        self.assertEqual(actual_event_dict, self.expected_dict)
+
+    def test_construct_event_with_binary_data_not_in_binary_types(self):
+        # Bodies that are not valid UTF-8 (e.g. a file uploaded with
+        # multipart/form-data) must be base64-encoded with isBase64Encoded=True,
+        # like API Gateway does, instead of raising UnicodeDecodeError.
+        # See https://github.com/aws/aws-sam-cli/issues/7927
+        binary_body = b"%PDF-1.4 fake pdf body \xb5\x9c"  # invalid UTF-8
+        self.request_mock.get_data.return_value = binary_body
+        self.request_mock.mimetype = "multipart/form-data"
+        self.expected_dict["body"] = base64.b64encode(binary_body).decode("utf-8")
         self.expected_dict["isBase64Encoded"] = True
         self.maxDiff = None
 
