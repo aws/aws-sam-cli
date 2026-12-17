@@ -74,9 +74,17 @@ def get_template_data(template_file):
 
     with open(template_file, "r", encoding="utf-8") as fp:
         try:
-            return yaml_parse(fp.read())
+            template = yaml_parse(fp.read())
         except (ValueError, yaml.YAMLError) as ex:
             raise TemplateFailedParsingException("Failed to parse template: {}".format(str(ex))) from ex
+
+    if not isinstance(template, dict):
+        found = "an empty document" if template is None else type(template).__name__
+        raise TemplateFailedParsingException(
+            "Template at {} must be a JSON or YAML object, found {}".format(template_file, found)
+        )
+
+    return template
 
 
 def move_template(src_template_path, dest_template_path, template_dict):
