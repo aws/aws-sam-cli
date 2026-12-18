@@ -18,12 +18,17 @@ from click.core import ParameterSource
 from samcli.cli.context import Context, get_cmd_names
 from samcli.commands._utils.custom_options.structured_output_option import StructuredOutputOption
 from samcli.commands.exceptions import ConfigException
+from samcli.lib.config.init_defaults import INIT_DEFAULTS
 from samcli.lib.config.samconfig import DEFAULT_CONFIG_FILE_NAME, DEFAULT_ENV, SamConfig
 from samcli.lib.utils.defaults import get_default_aws_region
 
 __all__ = ("ConfigProvider", "configuration_option", "get_ctx_defaults")
 
 LOG = logging.getLogger(__name__)
+
+# ctx.meta keys recording which config file and environment this invocation read
+CONFIG_FILE_META_KEY = "samcli.config_file"
+CONFIG_ENV_META_KEY = "samcli.config_env"
 
 
 class ConfigProvider:
@@ -244,8 +249,100 @@ def configuration_callback(
         config_file=config_file_path,
     )
     ctx.default_map.update(config)
+    ctx.meta[CONFIG_FILE_META_KEY] = config_file
+    ctx.meta[CONFIG_ENV_META_KEY] = config_env_name
 
     return saved_callback(ctx, param, config_env_name) if saved_callback else config_env_name
+
+
+def get_params_from_config_file(ctx: click.Context) -> List[click.Parameter]:
+    """The command's parameters whose values were read from the config file, in declaration order."""
+    return [
+        param
+        for param in ctx.command.params
+        if param.name and ctx.get_parameter_source(param.name) == ParameterSource.DEFAULT_MAP
+    ]
+
+
+def _config_value(ctx: click.Context, param: click.Parameter) -> Any:
+    # Read from default_map, because options with expose_value=False are not in ctx.params
+    return (ctx.default_map or {}).get(param.name) if param.name else None
+
+
+def _option_name(ctx: click.Context, param: click.Parameter) -> str:
+    # Name a false flag by its negative form (--no-cached). Convert like Click does, so "false" counts as false;
+    # this can't fail because Click already converted the same value while parsing.
+    is_false_flag = param.secondary_opts and not param.type_cast_value(ctx, _config_value(ctx, param))
+    opts = param.secondary_opts if is_false_flag else param.opts
+    long_opts = [opt for opt in opts if opt.startswith("--")]
+    return long_opts[0] if long_opts else param.human_readable_name
+
+
+def _is_init_default(ctx: click.Context, param: click.Parameter, cmd_names: List[str]) -> bool:
+    """Whether the value is one that sam init writes into every new project."""
+    if ctx.meta.get(CONFIG_ENV_META_KEY, DEFAULT_ENV) != DEFAULT_ENV:
+        return False  # sam init only writes the default environment
+    if param.name == "stack_name":
+        return True  # sam init sets it to the project name, so any value may be the one it wrote
+    value = _config_value(ctx, param)
+    return any(
+        default.key == param.name and default.command == cmd_names and default.value == value
+        for default in INIT_DEFAULTS
+    )
+
+
+def warn_about_config_file_values(ctx: click.Context) -> None:
+    """Tell the user, on stderr, which options took their values from the config file.
+
+    Prints a plain notice when every value is one sam init writes. Otherwise prints a yellow "Note:" that lists
+    the other values first, followed by the sam init values in parentheses.
+    """
+    params = get_params_from_config_file(ctx)
+    if not params:
+        return
+    config_file = ctx.meta.get(CONFIG_FILE_META_KEY, DEFAULT_CONFIG_FILE_NAME)
+    config_env = ctx.meta.get(CONFIG_ENV_META_KEY, DEFAULT_ENV)
+    env_note = f" (environment '{config_env}')" if config_env != DEFAULT_ENV else ""
+    prefix = f"Using values from config file '{config_file}'{env_note} for: "
+
+    cmd_names = get_cmd_names(ctx.info_name, ctx)
+    init_params: List[click.Parameter] = []
+    other_params: List[click.Parameter] = []
+    for param in params:
+        (init_params if _is_init_default(ctx, param, cmd_names) else other_params).append(param)
+
+    # Option names only: values such as --parameter-overrides can hold secrets and this lands in CI logs.
+    def names(group: List[click.Parameter]) -> str:
+        return ", ".join(_option_name(ctx, param) for param in group)
+
+    if not other_params:
+        click.echo(prefix + names(init_params), err=True)
+        return
+    message = f"Note: {prefix}{names(other_params)}"
+    if init_params:
+        message += f" (plus values new sam init projects start with: {names(init_params)})"
+    click.secho(message, fg="yellow", err=True)
+
+
+def _with_config_file_warning(f):
+    """Wrap a command callback so the config file message prints before the command runs.
+
+    Accepts a click.Command too, for commands built at runtime such as sam local generate-event.
+    """
+    if isinstance(f, click.Command):
+        if f.callback is not None:
+            f.callback = _with_config_file_warning(f.callback)
+        return f
+
+    # functools.wraps also carries over __click_params__ added by the option decorators below this one
+    @functools.wraps(f)
+    def wrapper(*args, **kwargs):
+        ctx = click.get_current_context(silent=True)
+        if ctx:
+            warn_about_config_file_values(ctx)
+        return f(*args, **kwargs)
+
+    return wrapper
 
 
 def get_ctx_defaults(
@@ -445,7 +542,7 @@ def configuration_option(*param_decls, **attrs):
         saved_callback = attrs.pop("callback", None)
         partial_callback = functools.partial(configuration_callback, None, None, saved_callback, provider)
         configuration_setup_attrs["callback"] = partial_callback
-        return click.option(*configuration_setup_params, **configuration_setup_attrs)(f)
+        return click.option(*configuration_setup_params, **configuration_setup_attrs)(_with_config_file_warning(f))
 
     def composed_decorator(decorators):
         def decorator(f):
