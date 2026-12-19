@@ -1,8 +1,10 @@
 import re
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from parameterized import parameterized
 from unittest.case import TestCase
 from unittest.mock import MagicMock, Mock, patch, ANY
-from watchdog.events import EVENT_TYPE_OPENED
+from watchdog.events import EVENT_TYPE_OPENED, FileModifiedEvent
 from samcli.lib.utils.resource_trigger import (
     DEFAULT_WATCH_IGNORED_RESOURCES,
     CodeResourceTrigger,
@@ -63,6 +65,29 @@ class TestResourceTrigger(TestCase):
 
 
 class TestTemplateTrigger(TestCase):
+    def test_template_change_after_read_failure(self) -> None:
+        with TemporaryDirectory() as directory:
+            template = Path(directory).resolve() / "template.yaml"
+            template.write_text("Description: before\n", encoding="utf-8")
+            on_template_change = Mock()
+            trigger = TemplateTrigger(str(template), "stack", on_template_change)
+            handler = trigger.get_path_handlers()[0].event_handler
+            event = FileModifiedEvent(str(template))
+            template.write_text("Description: after\n", encoding="utf-8")
+
+            with (
+                patch(
+                    "samcli.lib.utils.definition_validator.parse_yaml_file",
+                    side_effect=PermissionError(13, "Permission denied"),
+                ),
+                patch("time.sleep"),
+            ):
+                handler.dispatch(event)
+
+            on_template_change.assert_not_called()
+            handler.dispatch(event)
+            on_template_change.assert_called_once_with(event)
+
     @patch("samcli.lib.utils.resource_trigger.DefinitionValidator")
     @patch("samcli.lib.utils.resource_trigger.Path")
     @patch("samcli.lib.utils.resource_trigger.ResourceTrigger.get_single_file_path_handler")
