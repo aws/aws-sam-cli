@@ -249,7 +249,7 @@ def configuration_callback(
         config_file=config_file_path,
     )
     ctx.default_map.update(config)
-    ctx.meta[CONFIG_FILE_META_KEY] = config_file
+    ctx.meta[CONFIG_FILE_META_KEY] = config_file_path
     ctx.meta[CONFIG_ENV_META_KEY] = config_env_name
 
     return saved_callback(ctx, param, config_env_name) if saved_callback else config_env_name
@@ -291,6 +291,15 @@ def _is_init_default(ctx: click.Context, param: click.Parameter, cmd_names: List
     )
 
 
+def _display_path(path: str) -> str:
+    # The config file sits next to the template, which may not be the current directory, so show where it is
+    absolute = Path(os.path.abspath(path))
+    try:
+        return str(absolute.relative_to(os.getcwd()))
+    except ValueError:
+        return str(absolute)  # outside the current directory
+
+
 def warn_about_config_file_values(ctx: click.Context) -> None:
     """Tell the user, on stderr, which options took their values from the config file.
 
@@ -300,7 +309,7 @@ def warn_about_config_file_values(ctx: click.Context) -> None:
     params = get_params_from_config_file(ctx)
     if not params:
         return
-    config_file = ctx.meta.get(CONFIG_FILE_META_KEY, DEFAULT_CONFIG_FILE_NAME)
+    config_file = _display_path(ctx.meta.get(CONFIG_FILE_META_KEY, DEFAULT_CONFIG_FILE_NAME))
     config_env = ctx.meta.get(CONFIG_ENV_META_KEY, DEFAULT_ENV)
     env_note = f" (environment '{config_env}')" if config_env != DEFAULT_ENV else ""
     prefix = f"Using values from config file '{config_file}'{env_note} for: "

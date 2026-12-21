@@ -760,6 +760,26 @@ class TestConfigFileWarning(TestCase):
                 self.assertEqual(result.exit_code, 0, result.stderr)
                 self.assertEqual(result.stderr, expected_stderr)
 
+    def test_names_config_file_by_path(self):
+        @click.command("greet")
+        @configuration_option(provider=ConfigProvider(section="parameters"))
+        @click.option("--name")
+        def greet(name, config_file, config_env):
+            pass
+
+        runner = CliRunner(mix_stderr=False)
+        with runner.isolated_filesystem(), tempfile.TemporaryDirectory() as outside:
+            # Relative to the current directory when under it, otherwise absolute
+            for config_path, expected_name in [
+                (Path("sub", "samconfig.toml"), os.path.join("sub", "samconfig.toml")),
+                (Path(outside, "samconfig.toml"), os.path.join(outside, "samconfig.toml")),
+            ]:
+                with self.subTest(config_path=config_path):
+                    config_path.parent.mkdir(exist_ok=True)
+                    config_path.write_text(self.SAMCONFIG)
+                    result = runner.invoke(greet, ["--config-file", str(config_path)])
+                    self.assertIn(f"config file '{expected_name}' for: --name\n", result.stderr)
+
     def test_warns_for_command_built_at_runtime(self):
         # sam local generate-event applies configuration_option to a click.Command instead of a function
         greet = click.Command("greet", params=[click.Option(["--name"])], callback=lambda **kw: click.echo(kw["name"]))
