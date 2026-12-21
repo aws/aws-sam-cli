@@ -9,7 +9,7 @@ from click import ClickException
 LOG = logging.getLogger(__name__)
 
 CONFIG_FILE = Path(Path(__file__).resolve().parents[2], "runtime_config.json")
-config = json.loads(CONFIG_FILE.read_text())
+config = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
 
 
 def get_app_template_repo_commit():
