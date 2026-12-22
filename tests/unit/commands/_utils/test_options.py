@@ -11,6 +11,7 @@ from parameterized import parameterized
 
 import click
 import pytest
+from click.core import ParameterSource
 from tomlkit import parse
 
 from samcli.commands._utils.options import (
@@ -111,12 +112,17 @@ class TestGetOrDefaultTemplateFileName(TestCase):
         os_mock.path.abspath.assert_called_with(expected)
 
     def test_verify_ctx_template_file_param(self):
-        ctx_mock = Mock()
+        ctx_mock = MagicMock()
         ctx_mock.default_map = {"template": "bar.txt"}
+        param_mock = MagicMock()
+        param_mock.name = "template_file"
         expected_result_from_ctx = os.path.abspath("bar.txt")
 
-        result = get_or_default_template_file_name(ctx_mock, None, _TEMPLATE_OPTION_DEFAULT_VALUE, include_build=True)
+        result = get_or_default_template_file_name(
+            ctx_mock, param_mock, _TEMPLATE_OPTION_DEFAULT_VALUE, include_build=True
+        )
         self.assertEqual(result, expected_result_from_ctx)
+        ctx_mock.set_parameter_source.assert_called_once_with("template_file", ParameterSource.DEFAULT_MAP)
 
 
 class TestImageRepositoriesCallBack(TestCase):

@@ -8,6 +8,7 @@ from functools import partial
 from typing import Dict, List, Tuple
 
 import click
+from click.core import ParameterSource
 from click.types import FuncParamType
 
 from samcli.cli.types import (
@@ -78,6 +79,8 @@ def get_or_default_template_file_name(ctx, param, provided_value, include_build)
         # default value in this option, so that the command line parameters from config file can load it.
         if ctx and ctx.default_map.get("template", None):
             provided_value = ctx.default_map.get("template")
+            # Click recorded DEFAULT; correct it so the value is reported as coming from the config file.
+            ctx.set_parameter_source(param.name, ParameterSource.DEFAULT_MAP)
         else:
             # Default value was used. Value can either be template.yaml or template.yml.
             # Decide based on which file exists .yml is the default, even if it does not exist.
