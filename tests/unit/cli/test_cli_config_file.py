@@ -10,6 +10,7 @@ from unittest.mock import MagicMock, patch
 import click
 import tomlkit
 from click.core import ParameterSource
+from click.testing import CliRunner
 
 from samcli.commands._utils.custom_options.structured_output_option import StructuredOutputOption
 from samcli.commands.exceptions import ConfigException
@@ -668,3 +669,124 @@ class TestHandleParseOptions(TestCase):
         handle_parse_options(resolved_config)
         self.assertEqual(resolved_config, {"other_option": "hello"})
         mock_log.debug.assert_called_once_with("Unable to parse option: other_option. Leaving option as inputted")
+
+
+class TestConfigFileWarning(TestCase):
+    SAMCONFIG = (
+        "version = 0.1\n"
+        '[default.global.parameters]\nname = "from-file"\n'
+        "[default.greet.parameters]\nshout = true\n"
+        '[dev.greet.parameters]\nname = "from-dev"\n'
+    )
+
+    def _invoke(self, command, args, samconfig=SAMCONFIG):
+        runner = CliRunner(mix_stderr=False)
+        with runner.isolated_filesystem():
+            if samconfig:
+                Path("samconfig.toml").write_text(samconfig)
+            return runner.invoke(command, args)
+
+    def test_warns_about_options_read_from_config_file(self):
+        @click.command("greet")
+        @configuration_option(provider=ConfigProvider(section="parameters"))
+        @click.option("--name")
+        @click.option("--shout/--no-shout", default=True)
+        @click.option("--other", default="x")
+        def greet(name, shout, other, config_file, config_env):
+            click.echo(f"{name} {shout} {other}")
+
+        note = "Note: Using values from config file 'samconfig.toml'{} for: {}\n"
+        cases = [
+            ([], self.SAMCONFIG, note.format("", "--name, --shout"), "from-file True x\n"),
+            (["--name", "cli"], self.SAMCONFIG, note.format("", "--shout"), "cli True x\n"),
+            (
+                ["--config-env", "dev"],
+                self.SAMCONFIG,
+                note.format(" (environment 'dev')", "--name"),
+                "from-dev True x\n",
+            ),
+            (
+                [],
+                # A string, which Click converts to False; real booleans are covered by the init defaults test
+                'version = 0.1\n[default.greet.parameters]\nshout = "false"\n',
+                note.format("", "--no-shout"),
+                "None False x\n",
+            ),
+            ([], None, "", "None True x\n"),
+        ]
+        for args, samconfig, expected_stderr, expected_stdout in cases:
+            with self.subTest(args=args, samconfig=bool(samconfig)):
+                result = self._invoke(greet, args, samconfig)
+                self.assertEqual(result.exit_code, 0, result.stderr)
+                self.assertEqual(result.stderr, expected_stderr)
+                self.assertEqual(result.stdout, expected_stdout)
+
+    def test_message_separates_sam_init_values(self):
+        @click.command("build")
+        @configuration_option(provider=ConfigProvider(section="parameters"))
+        @click.option("--stack-name")
+        @click.option("--cached/--no-cached")
+        @click.option("--parallel", is_flag=True)
+        def build(stack_name, cached, parallel, config_file, config_env):
+            pass
+
+        message = "Using values from config file 'samconfig.toml'{} for: {}\n"
+        init_style = (
+            'version = 0.1\n[default.global.parameters]\nstack_name = "any-name"\n'
+            "[default.build.parameters]\ncached = {}\nparallel = true\n"
+        )
+        cases = [
+            ([], init_style.format("true"), message.format("", "--stack-name, --cached, --parallel")),
+            (
+                [],
+                init_style.format("false"),
+                "Note: Using values from config file 'samconfig.toml' for: --no-cached "
+                "(plus values new sam init projects start with: --stack-name, --parallel)\n",
+            ),
+            (
+                ["--config-env", "dev"],
+                "version = 0.1\n[dev.build.parameters]\ncached = true\n",
+                "Note: " + message.format(" (environment 'dev')", "--cached"),
+            ),
+            (
+                ["--config-env", "prod"],
+                'version = 0.1\n[prod.global.parameters]\nstack_name = "payments-prod"\n',
+                "Note: " + message.format(" (environment 'prod')", "--stack-name"),
+            ),
+        ]
+        for args, samconfig, expected_stderr in cases:
+            with self.subTest(args=args, samconfig=samconfig):
+                result = self._invoke(build, args, samconfig)
+                self.assertEqual(result.exit_code, 0, result.stderr)
+                self.assertEqual(result.stderr, expected_stderr)
+
+    def test_names_config_file_by_path(self):
+        @click.command("greet")
+        @configuration_option(provider=ConfigProvider(section="parameters"))
+        @click.option("--name")
+        def greet(name, config_file, config_env):
+            pass
+
+        runner = CliRunner(mix_stderr=False)
+        with runner.isolated_filesystem(), tempfile.TemporaryDirectory() as outside:
+            # Relative to the current directory when under it, otherwise absolute
+            for config_path, expected_name in [
+                (Path("sub", "samconfig.toml"), os.path.join("sub", "samconfig.toml")),
+                (Path(outside, "samconfig.toml"), os.path.join(outside, "samconfig.toml")),
+            ]:
+                with self.subTest(config_path=config_path):
+                    config_path.parent.mkdir(exist_ok=True)
+                    config_path.write_text(self.SAMCONFIG)
+                    result = runner.invoke(greet, ["--config-file", str(config_path)])
+                    self.assertIn(f"config file '{expected_name}' for: --name\n", result.stderr)
+
+    def test_warns_for_command_built_at_runtime(self):
+        # sam local generate-event applies configuration_option to a click.Command instead of a function
+        greet = click.Command("greet", params=[click.Option(["--name"])], callback=lambda **kw: click.echo(kw["name"]))
+        greet = configuration_option(provider=ConfigProvider(section="parameters"))(greet)
+
+        result = self._invoke(greet, [])
+
+        self.assertEqual(result.exit_code, 0, result.stderr)
+        self.assertIn("for: --name\n", result.stderr)
+        self.assertEqual(result.stdout, "from-file\n")
