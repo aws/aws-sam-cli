@@ -80,19 +80,19 @@ blinker==1.9.0 \
     --hash=sha256:b4ce2265a7abece45e7cc896e98dbebe6cead56bcf805a3d23136d145f5445bf \
     --hash=sha256:ba0efaa9080b619ff2f3459d1d500c57bddea4a6b424b60a91141db6fd2f08bc
     # via flask
-boto3[crt]==1.44.5 \
-    --hash=sha256:667b344e25d2bcbb7c42fcf6b92a07bb1d73ee9d6d12c3a7873ec4c490b6fb64 \
-    --hash=sha256:70c3e0409794b29ec1900bcaff0695b73234a2d32ffaed35045b94caa26212a5
+boto3[crt]==1.45.5 \
+    --hash=sha256:2c409a88c1da3402fbd6d0db87dc4bd77d0815b4ae95f9dc8a79cd7164900b82 \
+    --hash=sha256:f1f254d8a83fcc177244188361172ebfc33a6de4b033523b9a233f8f73a722b8
     # via
     #   aws-sam-cli (pyproject.toml)
     #   aws-sam-translator
-boto3-stubs[apigateway, cloudformation, ecr, iam, kinesis, lambda, s3, schemas, secretsmanager, signer, sqs, stepfunctions, sts, xray]==1.44.4 \
-    --hash=sha256:20299106ccc97b3bd07b1b641565473776310ffb4a325b526db7682b5050f78e \
-    --hash=sha256:98d120e871bfb945fc85dbd6236e7e4437ebafcdcf62407455ab6712c3aa77ad
+boto3-stubs[apigateway, cloudformation, ecr, iam, kinesis, lambda, s3, schemas, secretsmanager, signer, sqs, stepfunctions, sts, xray]==1.45.5 \
+    --hash=sha256:1b2541879440a7ad0bca958c4016551be878f8c40d8930ecfd6d71f14e6be9e1 \
+    --hash=sha256:a6aad1c1cbc1eaf2972072fc127d54d4affdfd7f1234c6762dec6584a36c71a7
     # via aws-sam-cli (pyproject.toml)
-botocore[crt]==1.44.5 \
-    --hash=sha256:8f16a56d1dff125dd65322ae021efa7ba5195a6db5102b96862566055b748921 \
-    --hash=sha256:a988f39e3a4484def0b8010f41128f71157da0515a4804fccce4739aa8f216da
+botocore[crt]==1.45.5 \
+    --hash=sha256:61c8dfd2c779b772305c3abb41f070424215eec602fb6ef2449ae5843982c3e4 \
+    --hash=sha256:7f9ce313e76d13cd78b6f32ad4de12e8e4e9d025f31c29df97dfd12ee688bda9
     # via
     #   boto3
     #   s3transfer
@@ -666,61 +666,61 @@ mpmath==1.3.0 \
     --hash=sha256:7a28eb2a9774d00c7bc92411c19a89209d5da7c4c9a9e227be8330a23a25b91f \
     --hash=sha256:a0b2b9fe80bbcd81a6647ff13108738cfb482d481d826cc0e02f5b35e5c88d2c
     # via sympy
-mypy-boto3-apigateway==1.44.0 \
-    --hash=sha256:bf6e3f8515e80ae6d8d83b24013158848fafecee2e60a482b460758c9c440d27 \
-    --hash=sha256:d34139cedc3ea107d6d19b8715450483eb5be38185cd4022b58b6118d7503c8a
+mypy-boto3-apigateway==1.45.0 \
+    --hash=sha256:2b4afbd907a3eab9180d35631319ff53d5e3aa4b7e43a11c2d971433e789c260 \
+    --hash=sha256:450e7c2787d49884e0cedebefb3a9b73e3b8405870a8043e75c7ee0cf0b57b32
     # via boto3-stubs
-mypy-boto3-cloudformation==1.44.3 \
-    --hash=sha256:a325295e42638ecad1b5b3aa5ae702d6e3e7e25e5ac25746286068f92bde733d \
-    --hash=sha256:e109dc7099fb2e448775f504e963fc95cf0c8e278ae8948b7684593bef07e921
+mypy-boto3-cloudformation==1.45.4 \
+    --hash=sha256:aea1a561bb526b111da308352e0685edfe8f787fee12ccec41965aec132b7001 \
+    --hash=sha256:e4777e059ae79c60c717eda34405e1d4bc10f98ce937c9c742a0381d8190cf4b
     # via boto3-stubs
-mypy-boto3-ecr==1.44.4 \
-    --hash=sha256:bd84f5d546f49ad2c894f4d31132d2f2e4793f162cc1f23c8c9a3283fb1e634e \
-    --hash=sha256:be41d584687ed71c3efc3c70a034f14ba0efc09bf87d707b739c10d829cd1cc0
+mypy-boto3-ecr==1.45.0 \
+    --hash=sha256:dd11b02ecfc115d414cd38378d92f9b8952b9a7b3393c6fb155cd3e832406757 \
+    --hash=sha256:e65fc0237dc92f46d42e1e6e75edd8b41468fd77fbf08dd88596c361d8d3e241
     # via boto3-stubs
-mypy-boto3-iam==1.44.3 \
-    --hash=sha256:1658b93750f91b889f694800d36cc0c6b0dab5e62a7689bc37a46d2814c43a3f \
-    --hash=sha256:8204a130100234b7846c8523b165c133c9f287fa73f069af0d4d3055a68afda3
+mypy-boto3-iam==1.45.3 \
+    --hash=sha256:006e95eecbb157514232731153c038acc281b5e6526db67837288c20de35725c \
+    --hash=sha256:44a4fa5f714f6aca03d53770ca0f8afdcadc289d54cc6f6deeed3427c0fd1bde
     # via boto3-stubs
-mypy-boto3-kinesis==1.44.0 \
-    --hash=sha256:658a152b6951f8c7ee05a6c1b5ab0a75ea7abc2e3752fd8bde24927587edb2e6 \
-    --hash=sha256:ac549267f7f7415566dc888e1038bf972447d50e75f411966726b25fa0dcd8e3
+mypy-boto3-kinesis==1.45.0 \
+    --hash=sha256:1747a55548995dac47bc15a6bdec503899f4793b625bd84876116a6225d8fdef \
+    --hash=sha256:acb3ecc177cd9363d5bf01f611480c462df8412f4ce354c576b8a6f3ba52c0a3
     # via boto3-stubs
-mypy-boto3-lambda==1.44.4 \
-    --hash=sha256:69561b3f8c4e87367b28df30e26a8053fe2152e89c5ad77c36ab14b852d5e129 \
-    --hash=sha256:b76967b6167b5be654379850074294d5ca95bb99d380940654153d91d08ca832
+mypy-boto3-lambda==1.45.2 \
+    --hash=sha256:0d73372648c97795a2032a16451c8118eb871682273c522fa6ff0690a2f2e2ff \
+    --hash=sha256:f98ce75eea5eb81d5786a7bf6807a6218e79173767209ae1aa536458e1ede611
     # via boto3-stubs
-mypy-boto3-s3==1.44.0 \
-    --hash=sha256:802febb823c2d9a30da52342f8e886c52f6954f74947162d2ce593bff46a42d4 \
-    --hash=sha256:ed98f0c6abeadbb36a96da2619c8f68f212f6671658defdd3eb80c018c7179da
+mypy-boto3-s3==1.45.0 \
+    --hash=sha256:56ba87927cb8b516abdd7bd39e508c67d0bd20cafbf231c70e826f4b3777380c \
+    --hash=sha256:6b9ec1ff8937e309160d4713094aad2a3d6e38363eaae709186ca36a14fbe7ec
     # via boto3-stubs
-mypy-boto3-schemas==1.44.0 \
-    --hash=sha256:36115b3e3b35c9b894bdd80e7ebda644d8ad843a982c3d11b5bbe10057b43e57 \
-    --hash=sha256:d05c26add0bc3871a69ce995079494e0e0547c85e264357b63166fabf83d0d14
+mypy-boto3-schemas==1.45.0 \
+    --hash=sha256:601dc2db499c446412f0f3ccde8b09056ad277da1b815f17a31c058f2b6b11bd \
+    --hash=sha256:6c1404acfa591787d04a0f452bc48a29e97ffe6cccdb2c6f5a54a77db1b23018
     # via boto3-stubs
-mypy-boto3-secretsmanager==1.44.2 \
-    --hash=sha256:298bcffdbff85bf5dbe02ff7b444f2aff46110e0d7ffe5729ce8a2f33c56cfa5 \
-    --hash=sha256:a75e82a888171020ccc6c9011cb5b4c0212788d6b29fbe57d0f7af3c0614113e
+mypy-boto3-secretsmanager==1.45.0 \
+    --hash=sha256:2b20ba85ea0dafae9547d7d4f6eb6700c87fdba18b7ba591f209cb983482ee1e \
+    --hash=sha256:5b05725e6aa0be110734685ebea683b0d96bf780744632815a77d30aef0063f2
     # via boto3-stubs
-mypy-boto3-signer==1.44.0 \
-    --hash=sha256:0ef6cdb0992230a09187493074e8b6f1a3f2e15d28d0db0ac58421b6f8cf7cba \
-    --hash=sha256:86bae936055fe0f426e8a7355dcdc118358a2efb84cd753e49c467e280de2adc
+mypy-boto3-signer==1.45.0 \
+    --hash=sha256:97beea3d53f3dcf2c709be7e374ccd43dc1b1b9fd67f0260b68691dfe81bd30c \
+    --hash=sha256:b14559eec5aa1cbcd49bbc5f4902cfd26fa2065132282f21070e7484d656abd0
     # via boto3-stubs
-mypy-boto3-sqs==1.44.0 \
-    --hash=sha256:8225fff746c9e69e5067d3aa9f1918b6ade07e5da9eac5f77f3f8f38fb5bb969 \
-    --hash=sha256:a25966f8db3018b367fdb4f27a39b2abe674276f3272795959e50a15056e12f7
+mypy-boto3-sqs==1.45.0 \
+    --hash=sha256:32491ac636cd332aa1d44671932da544b39f04a948ae773e0de8c9685990fd19 \
+    --hash=sha256:c2d9b065c53aeb6930cfeffa4cc2a7476faa9fe9091fdd6835953128882ce4d9
     # via boto3-stubs
-mypy-boto3-stepfunctions==1.44.0 \
-    --hash=sha256:347ba2b2806bf7b6e01cfa5d728e00e4ceaf1f44708bc27f2232768d13a1a402 \
-    --hash=sha256:679658b62059cdffa86c1bf79675c20ec6145f017d2b550884ec28e3de6eee9b
+mypy-boto3-stepfunctions==1.45.0 \
+    --hash=sha256:75f974b979103f960953478f6b4ba3f8818401204a2eb1942a370d57ad51440a \
+    --hash=sha256:d7082dd96250ef396ff8c99359b2abc38d64dc969a0b122cbd5f4d9d36e4af4b
     # via boto3-stubs
-mypy-boto3-sts==1.44.0 \
-    --hash=sha256:4828500c2c7b2c55c9c2aa5ad23997430db24a6c19a548e80a421e2d0533f67c \
-    --hash=sha256:7fbcd7b4bd52c1069c3cde9702bd3a172ab3db7a3c8ffd27073b5e8ce1ca0b34
+mypy-boto3-sts==1.45.0 \
+    --hash=sha256:07ee2e3d7ab37fbda5a33028bea2bbe333143cdb289d95357da5f1b593dc48d9 \
+    --hash=sha256:35785774192745f5f66eb48a9d179f86e0c9d88e61ab01d102d1d7896efc2517
     # via boto3-stubs
-mypy-boto3-xray==1.44.0 \
-    --hash=sha256:25630477ff71371608ad2582f114589470c18686ca32e8554c31a5a89ed23fbc \
-    --hash=sha256:b2c33a9a8243e207c53a193685c7740d9ee8e28aa8b23f21fe22cae4a9f46c44
+mypy-boto3-xray==1.45.0 \
+    --hash=sha256:34d4013dca18598e336ff0fd5437db381ba80a5d8d71a5fe8283e9e56d8893c5 \
+    --hash=sha256:87b6c9276b2d52203b05b37f080fbd522c12ace226d3f95986ac05b9827d20c6
     # via boto3-stubs
 networkx==3.6.1 \
     --hash=sha256:26b7c357accc0c8cde558ad486283728b65b6a95d85ee1cd66bafab4c8168509 \
