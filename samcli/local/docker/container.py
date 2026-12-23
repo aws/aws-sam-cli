@@ -317,9 +317,15 @@ class Container:
         try:
             real_container = self.docker_client.containers.create(self._image, **kwargs)
         except DockerAPIError as ex:
+            detail = ex.explanation or str(ex)
+            if any(wording.lower() in detail.lower() for wording in PORT_TAKEN_WORDINGS):
+                raise ContainerCreationFailedException(
+                    f"Container creation failed: {detail}, the host port is already in use"
+                ) from ex
+
             raise ContainerCreationFailedException(
-                f"Container creation failed: {ex.explanation}, check template for potential issue"
-            )
+                f"Container creation failed: {detail}, check template for potential issue"
+            ) from ex
         self.id = real_container.id
 
         # Output container ID for test parsing
