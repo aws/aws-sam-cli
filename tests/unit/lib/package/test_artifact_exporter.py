@@ -2877,13 +2877,21 @@ class TestResolveNestedStackParameters(unittest.TestCase):
         self.assertEqual(resolved, {})
 
     def test_fn_sub_partially_resolves(self):
-        """Fn::Sub with resolvable parts produces a string (not dropped)."""
+        """Fn::Sub that still references a resource is dropped, like Fn::GetAtt."""
         resolved = _resolve_nested_stack_parameters(
             {"Endpoint": {"Fn::Sub": "https://${MyApi}.execute-api.${AWS::Region}.amazonaws.com"}},
             parent_parameter_values={"AWS::Region": "us-east-1"},
         )
-        # Fn::Sub resolves AWS::Region but preserves ${MyApi} as literal placeholder
-        self.assertEqual(resolved, {"Endpoint": "https://${MyApi}.execute-api.us-east-1.amazonaws.com"})
+        # ${MyApi} is a resource, so the Fn::Sub call is kept and the value is not passed with a literal placeholder
+        self.assertEqual(resolved, {})
+
+    def test_fn_sub_fully_resolves(self):
+        """Fn::Sub whose placeholders all resolve produces a string."""
+        resolved = _resolve_nested_stack_parameters(
+            {"Endpoint": {"Fn::Sub": "https://api.${AWS::Region}.amazonaws.com"}},
+            parent_parameter_values={"AWS::Region": "us-east-1"},
+        )
+        self.assertEqual(resolved, {"Endpoint": "https://api.us-east-1.amazonaws.com"})
 
 
 class TestTemplateInitWithTemplateDict(unittest.TestCase):

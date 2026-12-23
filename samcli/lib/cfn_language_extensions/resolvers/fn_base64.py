@@ -11,7 +11,7 @@ from typing import Any, Dict
 from samcli.lib.cfn_language_extensions.exceptions import InvalidTemplateException
 from samcli.lib.cfn_language_extensions.models import ResolutionMode
 from samcli.lib.cfn_language_extensions.resolvers.base import IntrinsicFunctionResolver
-from samcli.lib.cfn_language_extensions.utils import is_unresolved_param_or_pseudo_ref
+from samcli.lib.cfn_language_extensions.utils import is_intrinsic_function
 
 
 class FnBase64Resolver(IntrinsicFunctionResolver):
@@ -49,8 +49,8 @@ class FnBase64Resolver(IntrinsicFunctionResolver):
 
         Returns:
             The base64-encoded string. In PARTIAL resolution mode, if the
-            argument is an unresolved Ref to a declared template parameter or a
-            pseudo-parameter, the original Fn::Base64 call is returned verbatim
+            argument is still an intrinsic (a deferred parameter or
+            pseudo-parameter Ref, a resource Ref, Fn::GetAtt...), the Fn::Base64 call is kept
             so CloudFormation can resolve it at deploy time.
 
         Raises:
@@ -69,11 +69,12 @@ class FnBase64Resolver(IntrinsicFunctionResolver):
             # If no parent resolver, use args as-is (for testing)
             resolved_args = args
 
-        # In PARTIAL mode, if the argument resolved to a deferred parameter Ref
-        # (a Ref to a declared parameter without a default/override, or to a
-        # pseudo-parameter), preserve the call so CloudFormation can resolve it
-        # at deploy time. Resource refs / GetAtt / etc. still raise.
-        if is_unresolved_param_or_pseudo_ref(resolved_args, self.context):
+        # In PARTIAL mode, if the argument is still an intrinsic (a deferred
+        # parameter or pseudo-parameter Ref, a Ref to a resource, Fn::GetAtt, an
+        # Fn::Sub or Fn::Join kept because of one of those...), preserve the call
+        # so CloudFormation encodes the resolved value at deploy time, as it does
+        # for EC2 UserData written as !Base64 !Sub "...".
+        if is_intrinsic_function(resolved_args):
             if self.context.resolution_mode == ResolutionMode.PARTIAL:
                 return {"Fn::Base64": resolved_args}
             raise InvalidTemplateException("Fn::Base64 layout is incorrect")

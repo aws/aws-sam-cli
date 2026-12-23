@@ -12,7 +12,7 @@ from typing import Any, Dict
 from samcli.lib.cfn_language_extensions.exceptions import InvalidTemplateException
 from samcli.lib.cfn_language_extensions.models import ResolutionMode
 from samcli.lib.cfn_language_extensions.resolvers.base import IntrinsicFunctionResolver
-from samcli.lib.cfn_language_extensions.utils import is_unresolved_param_or_pseudo_ref
+from samcli.lib.cfn_language_extensions.utils import is_intrinsic_function, is_unresolved_param_or_pseudo_ref
 
 
 class FnJoinResolver(IntrinsicFunctionResolver):
@@ -96,6 +96,13 @@ class FnJoinResolver(IntrinsicFunctionResolver):
         # Validate the list
         if not isinstance(list_to_join, list):
             raise InvalidTemplateException("Fn::Join layout is incorrect")
+
+        # An item that is still an intrinsic (a Ref to a resource, Fn::GetAtt...) is resolved by
+        # CloudFormation at deploy time: keep the call instead of joining the dict's repr
+        if self.context.resolution_mode == ResolutionMode.PARTIAL and any(
+            is_intrinsic_function(i) for i in list_to_join
+        ):
+            return {"Fn::Join": [delimiter, list_to_join]}
 
         # Convert all items to strings and join
         string_items = []

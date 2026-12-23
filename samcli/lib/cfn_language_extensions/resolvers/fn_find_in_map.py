@@ -17,6 +17,15 @@ from samcli.lib.cfn_language_extensions.resolvers.base import IntrinsicFunctionR
 from samcli.lib.cfn_language_extensions.utils import is_unresolved_param_or_pseudo_ref
 
 
+def _kept_sub_text(key: Any) -> Any:
+    """Return the text of a kept ``Fn::Sub`` call with its ``${!...}`` escapes removed, or *key* unchanged."""
+    if not (isinstance(key, dict) and len(key) == 1 and "Fn::Sub" in key):
+        return key
+    body = key["Fn::Sub"]
+    text = body[0] if isinstance(body, list) and body else body
+    return text.replace("${!", "${") if isinstance(text, str) else key
+
+
 class FnFindInMapResolver(IntrinsicFunctionResolver):
     """
     Resolves Fn::FindInMap intrinsic function with optional DefaultValue support.
@@ -91,6 +100,10 @@ class FnFindInMapResolver(IntrinsicFunctionResolver):
             map_name = self.parent.resolve_value(map_name_arg)
             top_key = self.parent.resolve_value(top_key_arg)
             second_key = self.parent.resolve_value(second_key_arg)
+            # In PARTIAL mode, Fn::Sub keeps its call when a placeholder is a resource or resource attribute.
+            # As a key, it is looked up by its text, as before the call was kept: the lookup then falls
+            # back to the DefaultValue (Kotlin compatibility case fnFindInMapWithUnsupportedFunctionFnSub)
+            map_name, top_key, second_key = (_kept_sub_text(key) for key in (map_name, top_key, second_key))
         else:
             # If no parent resolver, use args as-is (for testing)
             map_name = map_name_arg
