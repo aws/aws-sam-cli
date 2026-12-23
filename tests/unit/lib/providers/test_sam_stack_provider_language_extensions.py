@@ -247,6 +247,7 @@ Resources:
           SUB_TABLE: !Sub "${{Table}}-x"
           JOIN_TABLE: !Join ["-", [!Ref Table, x]]
           NESTED_JOIN: !Select [0, !Split ["|", !Join ["|", [!Ref Table, x]]]]
+          JOIN_SPLIT: !Join ["-", !Split ["|", !Sub "${{Table}}|x"]]
 """
 
     def _environment(self, transform):
@@ -264,7 +265,13 @@ Resources:
             return SamFunctionProvider(stacks).get("Fn").environment["Variables"]
 
     def test_unresolved_resource_references_resolve_like_without_language_extensions(self):
-        expected = {"REF_TABLE": "Table", "SUB_TABLE": "Table-x", "JOIN_TABLE": "Table-x", "NESTED_JOIN": "Table"}
+        expected = {
+            "REF_TABLE": "Table",
+            "SUB_TABLE": "Table-x",
+            "JOIN_TABLE": "Table-x",
+            "NESTED_JOIN": "Table",
+            "JOIN_SPLIT": "Table-x",
+        }
 
         self.assertEqual(self._environment("AWS::Serverless-2016-10-31"), expected)
         self.assertEqual(self._environment("[AWS::LanguageExtensions, AWS::Serverless-2016-10-31]"), expected)

@@ -53,7 +53,7 @@ class FnJoinResolver(IntrinsicFunctionResolver):
 
         Returns:
             A string with all list elements joined by the delimiter, or - in
-            PARTIAL mode when an arg is an unresolved parameter Ref - the
+            PARTIAL mode when an arg or a list item is still unresolved - the
             preserved Fn::Join call as a dict.
 
         Raises:
@@ -80,8 +80,8 @@ class FnJoinResolver(IntrinsicFunctionResolver):
 
         # In PARTIAL mode, preserve the call when either argument is still an
         # unresolved Ref to a declared template parameter or a pseudo-parameter
-        # (i.e. CloudFormation will resolve it at deploy time). Resource refs
-        # and other intrinsics still raise — they aren't valid Fn::Join inputs.
+        # (i.e. CloudFormation will resolve it at deploy time). Any other
+        # intrinsic as the delimiter still raises: it must be a literal string.
         delim_is_param_ref = is_unresolved_param_or_pseudo_ref(delimiter, self.context)
         list_is_param_ref = is_unresolved_param_or_pseudo_ref(list_to_join, self.context)
         if delim_is_param_ref or list_is_param_ref:
@@ -92,6 +92,11 @@ class FnJoinResolver(IntrinsicFunctionResolver):
         # Validate delimiter is a string
         if not isinstance(delimiter, str):
             raise InvalidTemplateException("Fn::Join layout is incorrect")
+
+        # The list itself can still be an intrinsic, e.g. a Fn::Split over a kept Fn::Sub: keep the call,
+        # like Fn::Select and Fn::Length do
+        if self.context.resolution_mode == ResolutionMode.PARTIAL and is_intrinsic_function(list_to_join):
+            return {"Fn::Join": [delimiter, list_to_join]}
 
         # Validate the list
         if not isinstance(list_to_join, list):

@@ -471,9 +471,17 @@ class TestPartialModeKeepsUnresolvedIntrinsics:
     def test_keeps_call_only_when_a_value_is_unresolved(self, value, expected):
         assert self._resolve({"Value": value})["Value"] == expected
 
-    def test_find_in_map_with_kept_sub_key_falls_back_to_default_value(self):
-        # Same result as before the Fn::Sub call was kept, see Kotlin case fnFindInMapWithUnsupportedFunctionFnSub
-        value = {"Fn::FindInMap": ["Map", {"Fn::Sub": "${Queue}"}, "Key", {"DefaultValue": "fallback"}]}
+    @pytest.mark.parametrize(
+        "key",
+        [
+            {"Fn::Sub": "${Queue}"},
+            {"Fn::Join": ["-", [{"Ref": "Queue"}, "x"]]},
+            {"Fn::Join": ["-", {"Fn::Split": ["|", {"Fn::Sub": "${Queue}|x"}]}]},
+        ],
+    )
+    def test_find_in_map_with_kept_key_falls_back_to_default_value(self, key):
+        # Same result as before the call was kept, see Kotlin case fnFindInMapWithUnsupportedFunctionFnSub
+        value = {"Fn::FindInMap": ["Map", key, "Key", {"DefaultValue": "fallback"}]}
         assert self._resolve({"Value": value})["Value"] == "fallback"
 
     def test_find_in_map_with_resolved_sub_key(self):
@@ -528,6 +536,15 @@ class TestPartialModeNestedUnresolvedIntrinsics:
                 {"Fn::Join": ["-", [{"Ref": "Table"}, "enabled"]]},
             ),
             ({"Fn::Select": [0, {"Fn::Split": ["|", {"Fn::Sub": "${Stage}|suffix"}]}]}, "dev"),
+            (
+                {"Fn::Join": ["-", {"Fn::Split": ["|", {"Fn::Sub": "${Table}|suffix"}]}]},
+                {"Fn::Join": ["-", {"Fn::Split": ["|", {"Fn::Sub": "${Table}|suffix"}]}]},
+            ),
+            (
+                {"Fn::Join": ["-", {"Fn::Split": ["|", {"Fn::Join": ["|", [{"Ref": "Table"}, "suffix"]]}]}]},
+                {"Fn::Join": ["-", {"Fn::Split": ["|", {"Fn::Join": ["|", [{"Ref": "Table"}, "suffix"]]}]}]},
+            ),
+            ({"Fn::Join": ["-", {"Fn::Split": ["|", {"Fn::Sub": "${Stage}|suffix"}]}]}, "dev-suffix"),
         ],
     )
     def test_nested(self, value, expected):
