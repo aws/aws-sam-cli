@@ -588,7 +588,12 @@ def decorator_customize_config_file(f: Callable) -> Callable:
     """
     config_file_attrs: Dict[str, Any] = {}
     config_file_param_decls = ("--config-file",)
-    config_file_attrs["help"] = "Configuration file containing default parameter values."
+    config_file_attrs["help"] = (
+        "Configuration file containing default parameter values. Even if you don't use this option, SAM CLI "
+        "automatically reads samconfig.toml (or samconfig.yaml/samconfig.yml) if it exists in the template file's "
+        "directory (or the current directory if a template is not used), and uses its values for options you don't pass on the "
+        "command line."
+    )
     config_file_attrs["default"] = DEFAULT_CONFIG_FILE_NAME
     config_file_attrs["show_default"] = True
     config_file_attrs["is_eager"] = True
@@ -614,7 +619,10 @@ def decorator_customize_config_env(f: Callable) -> Callable:
     """
     config_env_attrs: Dict[str, Any] = {}
     config_env_param_decls = ("--config-env",)
-    config_env_attrs["help"] = "Environment name specifying default parameter values in the configuration file."
+    config_env_attrs["help"] = (
+        "Environment name specifying default parameter values in the configuration file. If a configuration "
+        "file exists, SAM CLI uses this environment even if you don't specify this option."
+    )
     config_env_attrs["default"] = DEFAULT_ENV
     config_env_attrs["show_default"] = True
     config_env_attrs["is_eager"] = True
