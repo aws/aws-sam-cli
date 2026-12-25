@@ -272,16 +272,16 @@ class TestFnSubResolverResourceAttributes:
         return FnSubResolver(context, None)
 
     def test_preserve_resource_attribute(self, resolver: FnSubResolver):
-        """Test that resource attributes are preserved."""
+        """Test that the Fn::Sub call is kept when a resource attribute is unresolved."""
         value = {"Fn::Sub": "Bucket ARN is ${MyBucket.Arn}"}
         result = resolver.resolve(value)
-        assert result == "Bucket ARN is ${MyBucket.Arn}"
+        assert result == {"Fn::Sub": "Bucket ARN is ${MyBucket.Arn}"}
 
     def test_preserve_resource_attribute_with_resolved_params(self, resolver: FnSubResolver):
-        """Test mixed resolved params and preserved resource attributes."""
+        """Test that resolved params are substituted inside the kept Fn::Sub call."""
         value = {"Fn::Sub": "${BucketName} has ARN ${MyBucket.Arn}"}
         result = resolver.resolve(value)
-        assert result == "my-bucket has ARN ${MyBucket.Arn}"
+        assert result == {"Fn::Sub": "my-bucket has ARN ${MyBucket.Arn}"}
 
     def test_resource_attribute_in_variable_map(self, resolver: FnSubResolver):
         """Test that resource attribute in variable map is used."""
@@ -290,10 +290,10 @@ class TestFnSubResolverResourceAttributes:
         assert result == "ARN is arn:aws:s3:::my-bucket"
 
     def test_preserve_unresolved_resource_reference(self, resolver: FnSubResolver):
-        """Test that unresolved resource references are preserved."""
+        """Test that the Fn::Sub call is kept when a resource reference is unresolved."""
         value = {"Fn::Sub": "Resource ID is ${MyResource}"}
         result = resolver.resolve(value)
-        assert result == "Resource ID is ${MyResource}"
+        assert result == {"Fn::Sub": "Resource ID is ${MyResource}"}
 
 
 class TestFnSubResolverEscapeSyntax:
@@ -450,16 +450,16 @@ class TestFnSubResolverPreserveUnresolved:
         return FnSubResolver(context_no_pseudo_params, None)
 
     def test_preserve_pseudo_param_without_value(self, resolver: FnSubResolver):
-        """Test that pseudo-parameters without values are preserved."""
+        """Test that the Fn::Sub call is kept when a pseudo-parameter has no value."""
         value = {"Fn::Sub": "Region: ${AWS::Region}"}
         result = resolver.resolve(value)
-        assert result == "Region: ${AWS::Region}"
+        assert result == {"Fn::Sub": "Region: ${AWS::Region}"}
 
     def test_preserve_unknown_variable(self, resolver: FnSubResolver):
-        """Test that unknown variables are preserved."""
+        """Test that the Fn::Sub call is kept when a variable is unknown."""
         value = {"Fn::Sub": "Value: ${UnknownVar}"}
         result = resolver.resolve(value)
-        assert result == "Value: ${UnknownVar}"
+        assert result == {"Fn::Sub": "Value: ${UnknownVar}"}
 
 
 class TestFnSubResolverErrorHandling:

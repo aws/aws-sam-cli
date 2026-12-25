@@ -217,3 +217,61 @@ class TestGetStacksLanguageExtensionsEnabledKwarg(TestCase):
         SamLocalStackProvider.get_stacks(template_file="t.yaml")
         for call in mock_expand.call_args_list:
             self.assertIs(call.kwargs.get("enabled"), False)
+
+
+class TestLanguageExtensionsKeepFunctionEnvironment(TestCase):
+    """A function's environment is the same with and without AWS::LanguageExtensions.
+
+    See https://github.com/aws/aws-sam-cli/issues/9513
+    """
+
+    TEMPLATE = """
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: {transform}
+Resources:
+  Table:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      KeySchema: [{{AttributeName: id, KeyType: HASH}}]
+      AttributeDefinitions: [{{AttributeName: id, AttributeType: S}}]
+      BillingMode: PAY_PER_REQUEST
+  Fn:
+    Type: AWS::Serverless::Function
+    Properties:
+      Runtime: python3.12
+      Handler: app.handler
+      CodeUri: .
+      Environment:
+        Variables:
+          REF_TABLE: !Ref Table
+          SUB_TABLE: !Sub "${{Table}}-x"
+          JOIN_TABLE: !Join ["-", [!Ref Table, x]]
+          NESTED_JOIN: !Select [0, !Split ["|", !Join ["|", [!Ref Table, x]]]]
+          JOIN_SPLIT: !Join ["-", !Split ["|", !Sub "${{Table}}|x"]]
+"""
+
+    def _environment(self, transform):
+        import os
+        import tempfile
+
+        from samcli.lib.providers.sam_function_provider import SamFunctionProvider
+        from samcli.lib.providers.sam_stack_provider import SamLocalStackProvider
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "template.yaml")
+            with open(path, "w", encoding="utf-8") as template_file:
+                template_file.write(self.TEMPLATE.format(transform=transform))
+            stacks, _ = SamLocalStackProvider.get_stacks(path, language_extensions_enabled=True)
+            return SamFunctionProvider(stacks).get("Fn").environment["Variables"]
+
+    def test_unresolved_resource_references_resolve_like_without_language_extensions(self):
+        expected = {
+            "REF_TABLE": "Table",
+            "SUB_TABLE": "Table-x",
+            "JOIN_TABLE": "Table-x",
+            "NESTED_JOIN": "Table",
+            "JOIN_SPLIT": "Table-x",
+        }
+
+        self.assertEqual(self._environment("AWS::Serverless-2016-10-31"), expected)
+        self.assertEqual(self._environment("[AWS::LanguageExtensions, AWS::Serverless-2016-10-31]"), expected)
