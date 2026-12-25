@@ -103,12 +103,15 @@ def _validate_destinations_exists(tar_paths: Union[List[Union[str, Path]], List[
 
 def _is_within_directory(directory: Union[str, os.PathLike], target: Union[str, os.PathLike]) -> bool:
     """Checks if target is located under directory"""
-    abs_directory = os.path.abspath(directory)
-    abs_target = os.path.abspath(target)
+    real_directory = os.path.realpath(directory)
+    real_target = os.path.realpath(target)
 
-    prefix = os.path.commonprefix([abs_directory, abs_target])
-
-    return bool(prefix == abs_directory)
+    try:
+        # commonpath compares whole path components, so "/a/b" is not treated as a parent of "/a/bc"
+        return os.path.commonpath([real_directory, real_target]) == real_directory
+    except ValueError:
+        # paths are on different drives (Windows) or mix absolute and relative paths
+        return False
 
 
 def extract_tarfile(
