@@ -175,7 +175,7 @@ class EnvironmentVariables:
             "AWS_LAMBDA_FUNCTION_HANDLER": self._function["handler"],
             "AWS_LAMBDA_FUNCTION_NAME": str(self.name),
             "AWS_LAMBDA_FUNCTION_VERSION": "$LATEST",
-            "AWS_LAMBDA_LOG_GROUP_NAME": f"aws/lambda/{self.name}",
+            "AWS_LAMBDA_LOG_GROUP_NAME": f"/aws/lambda/{self.name}",
             "AWS_LAMBDA_LOG_STREAM_NAME": "$LATEST",
             # AWS Credentials - Use the input credentials or use the defaults
             "AWS_REGION": self.aws_creds.get("region", self._DEFAULT_AWS_CREDS["region"]),
