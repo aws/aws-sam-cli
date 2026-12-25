@@ -844,18 +844,18 @@ class IntrinsicResolver:
     @staticmethod
     def get_prefix_position_in_list(i):
         """
-        Gets the prefix for the string "ith element of the list", handling first, second, and third.
-        :param i:
-        :return:
+        Gets the ordinal for the "ith element of the list", handling first, second, and third.
+        :param i: 1-based position in the list
+        :return: ordinal such as "first" or "4th"
         """
         first, second, third = 1, 2, 3
-        prefix = "{} th ".format(str(i))
+        prefix = "{}th".format(str(i))
         if i == first:
-            prefix = "first "
+            prefix = "first"
         elif i == second:
-            prefix = "second "
+            prefix = "second"
         elif i == third:
-            prefix = "third "
+            prefix = "third"
         return prefix
 
     def handle_fn_and(self, intrinsic_value, ignore_errors):
@@ -894,7 +894,7 @@ class IntrinsicResolver:
 
                 condition = self._conditions.get(condition_name)
                 verify_non_null(
-                    condition, IntrinsicResolver.FN_AND, position_in_list=self.get_prefix_position_in_list(i)
+                    condition, IntrinsicResolver.FN_AND, position_in_list=self.get_prefix_position_in_list(i + 1)
                 )
 
                 condition_evaluated = self.intrinsic_property_resolver(
@@ -950,7 +950,7 @@ class IntrinsicResolver:
 
                 condition = self._conditions.get(condition_name)
                 verify_non_null(
-                    condition, IntrinsicResolver.FN_OR, position_in_list=self.get_prefix_position_in_list(i)
+                    condition, IntrinsicResolver.FN_OR, position_in_list=self.get_prefix_position_in_list(i + 1)
                 )
 
                 condition_evaluated = self.intrinsic_property_resolver(
