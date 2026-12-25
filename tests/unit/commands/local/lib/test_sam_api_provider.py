@@ -1573,6 +1573,7 @@ class TestSamHttpApiCors(TestCase):
                             "AllowMethods": ["POST", "GET"],
                             "AllowOrigins": ["*"],
                             "AllowHeaders": ["Upgrade-Insecure-Requests"],
+                            "ExposeHeaders": ["x-total-count", "content-disposition"],
                             "MaxAge": 600,
                         },
                         "DefinitionBody": {
@@ -1617,6 +1618,7 @@ class TestSamHttpApiCors(TestCase):
             allow_methods=",".join(sorted(["POST", "GET", "OPTIONS"])),
             allow_headers="Upgrade-Insecure-Requests",
             max_age=600,
+            expose_headers="x-total-count,content-disposition",
         )
         route1 = Route(path="/path2", methods=["POST", "OPTIONS"], function_name="NoApiEventFunction")
         route2 = Route(path="/path", methods=["POST", "OPTIONS"], function_name="NoApiEventFunction")

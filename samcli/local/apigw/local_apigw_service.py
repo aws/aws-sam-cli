@@ -16,7 +16,7 @@ from werkzeug.serving import WSGIRequestHandler
 from samcli.commands.local.lib.exceptions import TenantIdValidationError, UnsupportedInlineCodeError
 from samcli.commands.local.lib.local_lambda import LocalLambdaRunner
 from samcli.lib.providers.exceptions import MissingFunctionNameException
-from samcli.lib.providers.provider import Api, Cors
+from samcli.lib.providers.provider import CORS_RESPONSE_HEADERS, Api, Cors
 from samcli.lib.telemetry.event import EventName, EventTracker, UsedFeature
 from samcli.lib.utils.stream_writer import StreamWriter
 from samcli.local.apigw.authorizers.authorizer import Authorizer
@@ -775,6 +775,12 @@ class LocalApigwService(BaseLocalService):
         except LambdaResponseParseException as ex:
             LOG.error("Invalid lambda response received: %s", ex)
             return ServiceErrorResponses.lambda_failure_response()
+
+        if route.event_type == Route.HTTP and cors:
+            # "If you configure CORS for an API, API Gateway ignores CORS headers returned from your backend
+            # integration." https://docs.aws.amazon.com/apigateway/latest/developerguide/http-api-cors.html
+            for header in CORS_RESPONSE_HEADERS:
+                headers.remove(header)
 
         # Add CORS headers to the response
         headers.update(cors_headers)

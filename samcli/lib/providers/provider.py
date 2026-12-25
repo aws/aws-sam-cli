@@ -36,6 +36,17 @@ CORS_METHODS_HEADER = "Access-Control-Allow-Methods"
 CORS_HEADERS_HEADER = "Access-Control-Allow-Headers"
 CORS_CREDENTIALS_HEADER = "Access-Control-Allow-Credentials"
 CORS_MAX_AGE_HEADER = "Access-Control-Max-Age"
+CORS_EXPOSE_HEADERS_HEADER = "Access-Control-Expose-Headers"
+CORS_RESPONSE_HEADERS = frozenset(
+    {
+        CORS_ORIGIN_HEADER,
+        CORS_METHODS_HEADER,
+        CORS_HEADERS_HEADER,
+        CORS_CREDENTIALS_HEADER,
+        CORS_MAX_AGE_HEADER,
+        CORS_EXPOSE_HEADERS_HEADER,
+    }
+)
 
 
 class FunctionBuildInfo(Enum):
@@ -656,7 +667,7 @@ class Api:
 
 
 _CorsTuple = namedtuple(
-    "_CorsTuple", ["allow_origin", "allow_methods", "allow_headers", "allow_credentials", "max_age"]
+    "_CorsTuple", ["allow_origin", "allow_methods", "allow_headers", "allow_credentials", "max_age", "expose_headers"]
 )
 
 _CorsTuple.__new__.__defaults__ = (
@@ -665,6 +676,7 @@ _CorsTuple.__new__.__defaults__ = (
     None,  # Allow Headers is optional and defaults to empty
     None,  # Allow Credentials is optional and defaults to empty
     None,  # MaxAge is optional and defaults to empty
+    None,  # Expose Headers is optional and defaults to empty. Only HTTP APIs (CorsConfiguration) support it
 )
 
 
@@ -727,6 +739,7 @@ class Cors(_CorsTuple):
                 CORS_HEADERS_HEADER: cors.allow_headers,
                 CORS_CREDENTIALS_HEADER: cors.allow_credentials,
                 CORS_MAX_AGE_HEADER: cors.max_age,
+                CORS_EXPOSE_HEADERS_HEADER: cors.expose_headers,
             }
         # Filters out items in the headers dictionary that isn't empty.
         # This is required because the flask Headers dict will send an invalid 'None' string

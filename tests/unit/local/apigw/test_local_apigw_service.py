@@ -2033,6 +2033,20 @@ class TestServiceCorsToHeaders(TestCase):
             },
         )
 
+    def test_http_expose_headers(self):
+        cors = Cors(
+            allow_origin="https://abc", allow_methods="GET,OPTIONS", expose_headers="x-total-count,x-request-id"
+        )
+        headers = Cors.cors_to_headers(cors, "https://abc", Route.HTTP)
+        self.assertEqual(
+            headers,
+            {
+                "Access-Control-Allow-Origin": "https://abc",
+                "Access-Control-Allow-Methods": "GET,OPTIONS",
+                "Access-Control-Expose-Headers": "x-total-count,x-request-id",
+            },
+        )
+
     def test_empty_elements(self):
         cors = Cors(allow_origin="www.domain.com", allow_methods=",".join(["GET", "POST", "OPTIONS"]))
         headers = Cors.cors_to_headers(cors, "www.domain.com", Route.HTTP)
@@ -2053,6 +2067,91 @@ class TestServiceCorsToHeaders(TestCase):
         cors = Cors(allow_methods="GET")
         self.assertEqual(Cors.cors_to_headers(cors, None, Route.HTTP), {})
         self.assertEqual(Cors.cors_to_headers(cors, "http://abc", Route.HTTP), {})
+
+
+class TestHttpApiCorsResponseHeaders(TestCase):
+    """
+    With CORS configured on an HTTP API, API Gateway ignores the CORS headers returned by the integration and sends
+    the configured ones. https://docs.aws.amazon.com/apigateway/latest/developerguide/http-api-cors.html
+    """
+
+    FUNCTION_HEADERS = {
+        "x-total-count": "42",
+        "access-control-allow-origin": "*",
+        "Access-Control-Expose-Headers": "x-from-function",
+        "Access-Control-Allow-Credentials": "true",
+    }
+    CORS = Cors(
+        allow_origin="http://localhost:5173",
+        allow_methods="GET,OPTIONS",
+        allow_headers="content-type",
+        max_age=600,
+        expose_headers="x-total-count,content-disposition",
+    )
+
+    def _get(self, cors, origin, event_type=Route.HTTP, payload_format_version=None):
+        def invoke(name, event, stdout, stderr, tenant_id=None):
+            response = {"statusCode": 200, "headers": self.FUNCTION_HEADERS, "body": "[]"}
+            stdout.write_str(json.dumps(response))
+
+        route = Route(
+            methods=["GET"],
+            function_name="Fn",
+            path="/items",
+            event_type=event_type,
+            payload_format_version=payload_format_version,
+        )
+        api = Api(routes=[route])
+        api.cors = cors
+        runner = Mock(is_debugging=Mock(return_value=False), invoke=invoke)
+        service = LocalApigwService(api, runner, port=3000)
+        service.create()
+
+        response = service._app.test_client().get("/items", headers={"Origin": origin})
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.headers["x-total-count"], "42")
+        return {k: v for k, v in response.headers.items() if k.lower().startswith("access-control-")}
+
+    @parameterized.expand([("payload_v2", None), ("payload_v1", "1.0")])
+    def test_allowed_origin_gets_only_configured_cors_headers(self, _, payload_format_version):
+        headers = self._get(self.CORS, "http://localhost:5173", payload_format_version=payload_format_version)
+
+        self.assertEqual(
+            headers,
+            {
+                "Access-Control-Allow-Origin": "http://localhost:5173",
+                "Access-Control-Allow-Methods": "GET,OPTIONS",
+                "Access-Control-Allow-Headers": "content-type",
+                "Access-Control-Max-Age": "600",
+                "Access-Control-Expose-Headers": "x-total-count,content-disposition",
+            },
+        )
+
+    @parameterized.expand([("payload_v2", None), ("payload_v1", "1.0")])
+    def test_other_origin_gets_no_cors_headers(self, _, payload_format_version):
+        headers = self._get(self.CORS, "https://other.example", payload_format_version=payload_format_version)
+
+        self.assertEqual(headers, {})
+
+    def test_function_cors_headers_kept_without_cors_configuration(self):
+        headers = self._get(None, "https://other.example")
+
+        self.assertEqual(
+            headers,
+            {
+                "access-control-allow-origin": "*",
+                "Access-Control-Expose-Headers": "x-from-function",
+                "Access-Control-Allow-Credentials": "true",
+            },
+        )
+
+    def test_rest_api_keeps_function_cors_headers(self):
+        cors = Cors(allow_origin="http://localhost:5173", allow_methods="GET,OPTIONS")
+        headers = self._get(cors, "https://other.example", event_type=Route.API)
+
+        self.assertEqual(headers["Access-Control-Expose-Headers"], "x-from-function")
+        self.assertEqual(headers["Access-Control-Allow-Credentials"], "true")
 
 
 class TestServiceCorsToHeadersMultiOrigin(TestCase):
