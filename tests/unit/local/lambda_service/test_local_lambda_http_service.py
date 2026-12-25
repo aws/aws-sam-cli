@@ -5,6 +5,7 @@ from unittest import TestCase
 from unittest.mock import ANY, Mock, call, patch
 from urllib.parse import quote
 
+from flask import request as flask_request
 from parameterized import parameterized
 
 from samcli.commands.local.lib.exceptions import UnsupportedInlineCodeError
@@ -721,6 +722,35 @@ class TestValidateInvokeRequestHandling(TestCase):
         lambda_error_responses_mock.invalid_request_content.assert_called_once_with(
             "Query Parameters are not supported"
         )
+
+    @parameterized.expand(
+        [
+            ("unknown_parameter_with_qualifier", {"Qualifier": "live", "key": "value"}),
+            ("lowercase_qualifier", {"qualifier": "live"}),
+        ]
+    )
+    @patch("samcli.local.lambda_service.local_lambda_http_service.request")
+    @patch("samcli.local.lambda_service.local_lambda_http_service.LambdaErrorResponses")
+    def test_invoke_request_with_unsupported_query_strings(self, _, args, lambda_error_responses_mock, request_mock):
+        self._setup_request_mock(request_mock, args=args)
+
+        lambda_error_responses_mock.invalid_request_content.return_value = "InvalidRequestContent"
+
+        response = LocalLambdaHttpService.validate_request()
+
+        self.assertEqual(response, "InvalidRequestContent")
+        lambda_error_responses_mock.invalid_request_content.assert_called_once_with(
+            "Query Parameters are not supported"
+        )
+
+    @parameterized.expand([("alias", "live"), ("version", "3"), ("latest", "$LATEST")])
+    @patch("samcli.local.lambda_service.local_lambda_http_service.request")
+    def test_invoke_request_with_qualifier(self, _, qualifier, request_mock):
+        self._setup_request_mock(request_mock, args={"Qualifier": qualifier})
+
+        response = LocalLambdaHttpService.validate_request()
+
+        self.assertIsNone(response)
 
     @patch("samcli.local.lambda_service.local_lambda_http_service.request")
     @patch("samcli.local.lambda_service.local_lambda_http_service.LambdaErrorResponses")
@@ -1459,3 +1489,43 @@ class TestDurableArnShapeCompatibility(TestCase):
 
             self.assertEqual(response.status_code, 200)
             handler_mock.assert_called_once_with(callback_id=decoded_id)
+
+
+# Other tests in this module replace `local_lambda_http_service.request` with a Mock and leave it there, so these
+# tests put Flask's request proxy back while they run.
+@patch("samcli.local.lambda_service.local_lambda_http_service.request", flask_request)
+class TestInvokeQualifierQueryParameter(TestCase):
+    """The AWS SDKs and CLI send Invoke's Qualifier as the `Qualifier` query parameter."""
+
+    @patch("samcli.local.lambda_service.local_lambda_http_service.LocalLambdaHttpService._construct_error_handling")
+    def _build_service(self, error_handling_mock):
+        service = LocalLambdaHttpService(lambda_runner=Mock(), port=3001, host="127.0.0.1")
+        service.create()
+        return service
+
+    @parameterized.expand(
+        [
+            ("alias", "Qualifier=live"),
+            ("version", "Qualifier=3"),
+            ("latest", "Qualifier=%24LATEST"),
+        ]
+    )
+    @patch.object(LocalLambdaHttpService, "_invoke_request_handler")
+    def test_invoke_with_qualifier_reaches_handler(self, _name, query_string, handler_mock):
+        handler_mock.return_value = ("ok", 200)
+        client = self._build_service()._app.test_client()
+
+        response = client.post(f"/2015-03-31/functions/HelloWorld/invocations?{query_string}", data=b"{}")
+
+        self.assertEqual(response.status_code, 200)
+        handler_mock.assert_called_once_with(function_name="HelloWorld")
+
+    @patch.object(LocalLambdaHttpService, "_invoke_request_handler")
+    def test_invoke_with_other_query_parameter_is_rejected(self, handler_mock):
+        client = self._build_service()._app.test_client()
+
+        response = client.post("/2015-03-31/functions/HelloWorld/invocations?Qualifier=live&key=value", data=b"{}")
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.headers["x-amzn-errortype"], "InvalidRequestContent")
+        handler_mock.assert_not_called()
