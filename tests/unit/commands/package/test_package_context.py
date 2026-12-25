@@ -36,7 +36,7 @@ from samcli.lib.package.uploaders import Destination, Uploaders
 from samcli.lib.providers.sam_stack_provider import SamLocalStackProvider
 from samcli.lib.samlib.resource_metadata_normalizer import ResourceMetadataNormalizer
 from samcli.lib.utils.resources import AWS_LAMBDA_FUNCTION, AWS_SERVERLESS_FUNCTION
-from samcli.yamlhelper import yaml_parse
+from samcli.yamlhelper import yaml_dump, yaml_parse
 
 
 class TestPackageCommand(TestCase):
@@ -56,6 +56,72 @@ class TestPackageCommand(TestCase):
             region=None,
             profile=None,
         )
+
+    @parameterized.expand(
+        [
+            ("omitted", {}, False),
+            ("null", {"Properties": None}, False),
+            ("omitted_with_language_extensions", {}, True),
+            ("null_with_language_extensions", {"Properties": None}, True),
+        ]
+    )
+    @patch("boto3.client")
+    @patch(
+        "samcli.commands.package.package_context.manage_web_function_code_bucket",
+        return_value=("code-bucket", "WebFunctionCodeBucket"),
+    )
+    @patch(
+        "samcli.lib.package.s3_uploader.S3Uploader.upload_with_dedup",
+        return_value="s3://code-bucket/key.zip?versionId=v1",
+    )
+    def test_package_web_function_without_properties(
+        self, _name, properties, language_extensions, upload, _manage_bucket, _boto_client
+    ):
+        transform = ["AWS::Serverless-2016-10-31"]
+        if language_extensions:
+            transform.insert(0, "AWS::LanguageExtensions")
+        template = {
+            "Transform": transform,
+            "Globals": {"WebFunction": {"Runtime": "nodejs24.x", "AuthType": "IamAuth"}},
+            "Resources": {
+                "WebFunction": {"Type": "AWS::Serverless::WebFunction", **properties},
+                "Queue": {"Type": "AWS::SQS::Queue"},
+            },
+        }
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            directory = Path(tmp_dir)
+            (directory / "index.js").write_text("exports.handler = () => {};", encoding="utf-8")
+            template_file = directory / "template.yaml"
+            template_file.write_text(yaml_dump(template), encoding="utf-8")
+            output = directory / "packaged.yaml"
+            context = PackageContext(
+                template_file=str(template_file),
+                s3_bucket="artifact-bucket",
+                image_repository=None,
+                image_repositories=None,
+                s3_prefix=None,
+                kms_key_id=None,
+                output_template_file=str(output),
+                use_json=False,
+                force_upload=False,
+                no_progressbar=True,
+                metadata={},
+                region="us-east-1",
+                profile=None,
+                web_function_stack_name="TestStack",
+                language_extensions=language_extensions,
+            )
+
+            context.run()
+
+            packaged = yaml_parse(output.read_text(encoding="utf-8"))
+            self.assertEqual(packaged["Transform"], transform)
+            self.assertEqual(
+                packaged["Resources"]["WebFunction"]["Properties"]["CodeUri"],
+                {"Bucket": {"Fn::ImportValue": "WebFunctionCodeBucket"}, "Key": "key.zip", "Version": "v1"},
+            )
+            self.assertNotIn("Properties", packaged["Resources"]["Queue"])
+            upload.assert_called_once()
 
     @patch("samcli.commands.package.package_context.check_no_web_functions_in_foreach", MagicMock())
     @patch("samcli.lib.package.ecr_uploader.get_validated_container_client")
