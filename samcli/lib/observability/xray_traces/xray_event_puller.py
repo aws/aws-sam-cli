@@ -108,7 +108,7 @@ class XRayTracePuller(AbstractXRayPuller):
         kwargs = {"TimeRangeType": "TraceId", "StartTime": start_time, "EndTime": end_time}
 
         # first, collect all trace ids in given period
-        trace_ids = {}
+        trace_ids: Dict[str, int] = {}
         LOG.debug("Fetching XRay trace summaries %s", kwargs)
         result_paginator = self.xray_client.get_paginator("get_trace_summaries")
         result_iterator = result_paginator.paginate(**kwargs)
