@@ -96,8 +96,8 @@ class XRayTracePuller(AbstractXRayPuller):
         super().__init__(max_retries, poll_interval)
         self.xray_client = xray_client
         self.consumer = consumer
-        # Previous trace ID is a dictionary that contains the following information: {trace_id: trace_revision,}
-        self._previous_trace_ids: Dict = {}
+        # Keep the latest revision delivered to the consumer for each trace.
+        self._previous_trace_ids: Dict[str, int] = {}
 
     def load_time_period(
         self,
@@ -119,11 +119,9 @@ class XRayTracePuller(AbstractXRayPuller):
                 trace_revision = int(trace_summary.get("Revision", 0))
                 is_partial = trace_summary.get("IsPartial", False)
                 if not is_partial:
-                    if trace_id not in self._previous_trace_ids or trace_revision > self._previous_trace_ids.get(
-                        trace_id, 0
-                    ):
+                    previous_revision = trace_ids.get(trace_id, self._previous_trace_ids.get(trace_id))
+                    if previous_revision is None or trace_revision > previous_revision:
                         trace_ids[trace_id] = trace_revision
-                        self._previous_trace_ids[trace_id] = trace_revision
 
         # now load collected events
         self.load_events(trace_ids)
@@ -140,6 +138,9 @@ class XRayTracePuller(AbstractXRayPuller):
         else:
             event_batches = zip_longest(*([iter(event_ids)] * 5))
 
+        # Keep the poll cursor until every batch finishes so a retry covers the same window.
+        latest_event_time = self.latest_event_time
+        had_data = self._had_data
         for event_batch in event_batches:
             kwargs: Dict[str, Any] = {"TraceIds": list(filter(None, event_batch))}
             result_paginator = self.xray_client.get_paginator("batch_get_traces")
@@ -151,15 +152,20 @@ class XRayTracePuller(AbstractXRayPuller):
                     LOG.debug("No event found with given trace ids %s", str(event_ids))
 
                 for trace in traces:
-                    self._had_data = True
                     trace_id = trace.get("Id", None)
                     if isinstance(event_ids, dict):
-                        xray_trace_event = XRayTraceEvent(trace, event_ids.get(trace_id, None))
+                        revision = event_ids.get(trace_id)
+                        xray_trace_event = XRayTraceEvent(trace, revision)
                     else:
+                        revision = None
                         xray_trace_event = XRayTraceEvent(trace)
 
-                    # update latest fetched event
-                    latest_event_time = xray_trace_event.get_latest_event_time()
-                    self.latest_event_time = max(self.latest_event_time, latest_event_time)
+                    latest_event_time = max(latest_event_time, xray_trace_event.get_latest_event_time())
+                    had_data = True
 
                     self.consumer.consume(xray_trace_event)
+                    if revision is not None:
+                        self._previous_trace_ids[trace_id] = revision
+
+        self.latest_event_time = latest_event_time
+        self._had_data = had_data
