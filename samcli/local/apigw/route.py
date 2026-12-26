@@ -46,6 +46,7 @@ class Route:
         :param bool use_default_authorizer: whether or not to use a default authorizer (if defined)
         :param Cors cors: route-specific CORS configuration (optional)
         """
+        self.is_any_method = any(method.upper() == "ANY" for method in methods)
         self.methods = self.normalize_method(methods)
         self.function_name = function_name
         self.path = path
@@ -89,5 +90,5 @@ class Route:
         """
         methods = [method.upper() for method in methods]
         if "ANY" in methods:
-            return self.ANY_HTTP_METHODS
+            return list(self.ANY_HTTP_METHODS)
         return methods
