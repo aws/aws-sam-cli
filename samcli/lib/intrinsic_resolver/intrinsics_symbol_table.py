@@ -212,7 +212,7 @@ class IntrinsicsSymbolTable:
         """
         # pylint: disable-msg=too-many-return-statements
         translated = self.get_translation(logical_id, resource_attribute)
-        if translated:
+        if translated is not None:
             return translated
 
         if logical_id in self.SUPPORTED_PSEUDO_TYPES:
