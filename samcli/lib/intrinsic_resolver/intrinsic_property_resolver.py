@@ -704,7 +704,8 @@ class IntrinsicResolver:
             sanitized_item = sanitized_variables[sub_item] if sub_item in sanitized_variables else sub_item
             result = resolve_sub_attribute(sanitized_item, self._symbol_resolver)
             sub_str = sub_str.replace("${" + sub_item + "}", str(result))
-        return sub_str
+        # ${!Literal} is written out as ${Literal}
+        return sub_str.replace("${!", "${")
 
     def handle_fn_if(self, intrinsic_value, ignore_errors):
         """
