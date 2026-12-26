@@ -2472,20 +2472,26 @@ class TestArtifactExporter(unittest.TestCase):
 
     @parameterized.expand(
         [
-            "https://external-bucket.s3.eu-west-1.amazonaws.com/template.yaml",
-            "https://external-bucket.s3.amazonaws.com/template.yaml",
-            "https://external-bucket.s3-us-west-2.amazonaws.com/template.yaml",
-            "https://external-bucket.s3.cn-north-1.amazonaws.com.cn/template.yaml",
-            "https://external.bucket.s3.us-east-1.amazonaws.com/template.yaml",
-            "https://s3-bucket.s3.us-east-1.amazonaws.com/template.yaml",
+            ("regional", CloudFormationStackResource, "external-bucket.s3.eu-west-1.amazonaws.com/template.yaml"),
+            ("global", CloudFormationStackResource, "external-bucket.s3.amazonaws.com/template.yaml"),
+            ("legacy", CloudFormationStackResource, "external-bucket.s3-us-west-2.amazonaws.com/template.yaml"),
+            ("china", CloudFormationStackResource, "external-bucket.s3.cn-north-1.amazonaws.com.cn/template.yaml"),
+            ("dotted_bucket", CloudFormationStackResource, "external.bucket.s3.us-east-1.amazonaws.com/template.yaml"),
+            ("s3_prefix", CloudFormationStackResource, "s3-bucket.s3.us-east-1.amazonaws.com/template.yaml"),
+            ("dualstack", CloudFormationStackResource, "external-bucket.s3.dualstack.us-east-1.amazonaws.com/t.yaml"),
+            ("fips", CloudFormationStackResource, "external-bucket.s3-fips.us-east-1.amazonaws.com/t.yaml"),
+            ("versioned_application", ServerlessApplicationResource, "external-bucket.s3.amazonaws.com/t?versionId=1"),
+            ("stack_set", CloudFormationStackSetResource, "external-bucket.s3.eu-west-1.amazonaws.com/template.yaml"),
         ]
     )
-    def test_nested_stack_virtual_hosted_s3_url(self, template_url):
+    def test_nested_stack_virtual_hosted_s3_url(
+        self, name: str, resource: type[CloudFormationStackResource | CloudFormationStackSetResource], template_url: str
+    ) -> None:
         template_dict = {
             "Resources": {
                 "NestedStack": {
-                    "Type": "AWS::CloudFormation::Stack",
-                    "Properties": {"TemplateURL": template_url},
+                    "Type": resource.RESOURCE_TYPE,
+                    "Properties": {resource.PROPERTY_NAME: f"https://{template_url}"},
                 },
                 "Function": {
                     "Type": "AWS::Serverless::Function",
@@ -2498,7 +2504,7 @@ class TestArtifactExporter(unittest.TestCase):
             parent_dir=None,
             uploaders=self.uploaders_mock,
             code_signer=None,
-            resources_to_export=[CloudFormationStackResource, ServerlessFunctionResource],
+            resources_to_export=[resource, ServerlessFunctionResource],
             template_str=json.dumps(template_dict),
         )
 
