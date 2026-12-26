@@ -308,12 +308,20 @@ class LocalLambdaRunner:
         if self.is_debugging():
             function_timeout = self.MAX_DEBUG_TIMEOUT
 
+        runtime = function.runtime
+        if override_runtime:
+            if function.packagetype == IMAGE:
+                LOG.warning(
+                    "--runtime is ignored for Image package type functions (function '%s').",
+                    function.functionname,
+                )
+            else:
+                runtime = override_runtime
+
         return FunctionConfig(
             name=function.name,
             full_path=function.full_path,
-            # override_runtime allows testing Lambda functions with a different
-            # runtime than specified in the function configuration
-            runtime=override_runtime if override_runtime else function.runtime,
+            runtime=runtime,
             handler=function.handler,
             imageuri=function.imageuri,
             imageconfig=function.imageconfig,

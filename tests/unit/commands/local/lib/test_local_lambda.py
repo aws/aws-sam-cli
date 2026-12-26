@@ -633,6 +633,48 @@ class TestLocalLambda_get_invoke_config(TestCase):
         resolve_code_path_patch.assert_called_with(self.real_path, function.codeuri)
         self.local_lambda._make_env_vars.assert_called_with(function)
 
+    @patch("samcli.commands.local.lib.local_lambda.LOG")
+    @patch("samcli.commands.local.lib.local_lambda.LocalLambdaRunner.is_debugging")
+    @patch("samcli.commands.local.lib.local_lambda.FunctionConfig")
+    def test_must_ignore_runtime_option_for_image_packagetype(self, FunctionConfigMock, is_debugging_mock, log_mock):
+        is_debugging_mock.return_value = True
+
+        env_vars = "envvars"
+        self.local_lambda._make_env_vars = Mock(return_value=env_vars)
+
+        function = Function(
+            stack_path="",
+            function_id="image_fn",
+            name="image_fn",
+            functionname="image_fn",
+            runtime=None,
+            memory=2048,
+            timeout=120,
+            handler=None,
+            codeuri=None,
+            environment=None,
+            rolearn=None,
+            layers=[],
+            events=None,
+            metadata=None,
+            inlinecode=None,
+            imageuri="myimage:latest",
+            imageconfig=None,
+            packagetype=IMAGE,
+            architectures=[X86_64],
+            codesign_config_arn=None,
+            function_url_config=None,
+            runtime_management_config=None,
+            function_build_info=FunctionBuildInfo.BuildableImage,
+        )
+
+        config = "someconfig"
+        FunctionConfigMock.return_value = config
+        actual = self.local_lambda.get_invoke_config(function, override_runtime="python3.13")
+        self.assertEqual(actual, config)
+        self.assertIsNone(FunctionConfigMock.call_args.kwargs["runtime"])
+        log_mock.warning.assert_called_once()
+
     @patch("samcli.commands.local.lib.local_lambda.resolve_code_path")
     @patch("samcli.commands.local.lib.local_lambda.LocalLambdaRunner.is_debugging")
     @patch("samcli.commands.local.lib.local_lambda.FunctionConfig")
