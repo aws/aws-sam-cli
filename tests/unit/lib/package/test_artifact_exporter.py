@@ -2500,10 +2500,10 @@ class TestArtifactExporter(unittest.TestCase):
             }
         }
         template_exporter = Template(
-            template_path=None,
-            parent_dir=None,
+            template_path="",
+            parent_dir="",
             uploaders=self.uploaders_mock,
-            code_signer=None,
+            code_signer=mock.Mock(),
             resources_to_export=[resource, ServerlessFunctionResource],
             template_str=json.dumps(template_dict),
         )
