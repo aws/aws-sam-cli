@@ -743,3 +743,10 @@ class TestSyncWatchExcludeType(TestCase):
     def test_convert_fails_parse_input(self, input):
         with self.assertRaises(BadParameter):
             self.exclude_type.convert(input, MagicMock(), MagicMock())
+
+
+class TestCfnMetadataKeys(TestCase):
+    def test_punctuation_in_keys_is_kept(self):
+        value = "aws:cdk=1,build-id=2,release.id=3,id=4,a/b=5"
+        expected = {"aws:cdk": "1", "build-id": "2", "release.id": "3", "id": "4", "a/b": "5"}
+        self.assertEqual(CfnMetadataType().convert(value, None, None), expected)
