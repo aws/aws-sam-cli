@@ -157,7 +157,7 @@ class LambdaOutputParser:
             # Error/Exception that was raised/returned/thrown from the container. To ensure minimal false positives in
             # this checking, we check for all the keys that can occur in Lambda raised/thrown/returned an
             # Error/Exception. This still risks false positives when the data returned matches exactly a dictionary with
-            # the keys 'errorMessage', 'errorType', 'stackTrace' and 'cause'.
+            # the keys 'errorMessage', 'errorType', 'stackTrace' and 'cause'. Python runtimes also add 'requestId'.
             # This also accounts for a situation where there are three keys returned, two of which are
             # 'errorMessage' and 'errorType', for languages with different error signatures
             if (
@@ -165,7 +165,10 @@ class LambdaOutputParser:
                 and len(lambda_response_dict.keys() & {"errorMessage", "errorType"}) == lambda_response_error_dict_len
                 and (
                     (
-                        len(lambda_response_dict.keys() & {"errorMessage", "errorType", "stackTrace", "cause"})
+                        len(
+                            lambda_response_dict.keys()
+                            & {"errorMessage", "errorType", "stackTrace", "cause", "requestId"}
+                        )
                         == len(lambda_response_dict)
                     )
                     or (len(lambda_response_dict) == lambda_response_error_with_stacktrace_dict_len)
