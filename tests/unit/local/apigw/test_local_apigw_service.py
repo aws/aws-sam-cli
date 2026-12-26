@@ -1993,6 +1993,15 @@ class TestServiceParsingV2PayloadFormatLambdaOutput(TestCase):
         self.assertEqual(headers, Headers({"Content-Type": "application/json"}))
         self.assertEqual(body, lambda_output)
 
+    @parameterized.expand([('[{"id": 1}, {"id": 2}]',), ('["a", "b"]',), ("true",)])
+    def test_lambda_output_list_or_bool_is_json_body(self, lambda_output):
+        status_code, headers, body = LocalApigwService._parse_v2_payload_format_lambda_output(
+            lambda_output, binary_types=[], flask_request=Mock()
+        )
+        self.assertEqual(status_code, 200)
+        self.assertEqual(headers, Headers({"Content-Type": "application/json"}))
+        self.assertEqual(body, lambda_output)
+
     def test_properties_are_null(self):
         lambda_output = '{"statusCode": 0, "headers": null, "body": null, ' '"isBase64Encoded": null}'
 
