@@ -8,7 +8,7 @@ from io import StringIO
 from time import time
 from typing import Any, Dict, List, Optional, Tuple, Union
 
-from flask import Flask, Request, request
+from flask import Flask, Request, Response, request
 from werkzeug.datastructures import Headers
 from werkzeug.routing import BaseConverter
 from werkzeug.serving import WSGIRequestHandler
@@ -630,6 +630,15 @@ class LocalApigwService(BaseLocalService):
 
         return lambda_response
 
+    @staticmethod
+    def _add_cors_headers(response: Response, cors_headers: Dict[str, Union[int, str]]) -> Response:
+        """
+        Add CORS headers to an authorizer failure response, so browsers can read the real 401/403
+        instead of failing with a CORS error. Only HTTP APIs do this; REST APIs use GatewayResponses.
+        """
+        response.headers.update(cors_headers)
+        return response
+
     def _request_handler(self, **kwargs):
         """
         We handle all requests to the host:port. The general flow of handling a request is as follows
@@ -662,6 +671,7 @@ class LocalApigwService(BaseLocalService):
         cors_headers = Cors.cors_to_headers(cors, request_origin, route.event_type)
 
         lambda_authorizer: Optional[Authorizer] = route.authorizer_object
+        authorizer_cors = cors_headers if route.event_type == Route.HTTP else {}
 
         # payloadFormatVersion can only support 2 values: "1.0" and "2.0"
         # so we want to do strict validation to make sure it has proper value if provided
@@ -678,7 +688,7 @@ class LocalApigwService(BaseLocalService):
 
         # check for LambdaAuthorizer since that is the only authorizer we currently support
         if isinstance(lambda_authorizer, LambdaAuthorizer) and not self._valid_identity_sources(request, route):
-            return ServiceErrorResponses.missing_lambda_auth_identity_sources()
+            return self._add_cors_headers(ServiceErrorResponses.missing_lambda_auth_identity_sources(), authorizer_cors)
 
         try:
             route_lambda_event = self._generate_lambda_event(request, route, method, endpoint)
@@ -732,7 +742,7 @@ class LocalApigwService(BaseLocalService):
                 #
                 # Note that returning within a finally block will have the effect of swallowing
                 # any reraised exceptions.
-                return auth_service_error
+                return self._add_cors_headers(auth_service_error, authorizer_cors)
 
         endpoint_service_error = None
         try:
