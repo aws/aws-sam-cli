@@ -4,6 +4,7 @@ The symbol table that is used in IntrinsicResolver in order to resolve runtime a
 
 import logging
 import os
+from typing import Any, Dict, Optional, Set
 
 from samcli.lib.intrinsic_resolver.intrinsic_property_resolver import IntrinsicResolver
 from samcli.lib.intrinsic_resolver.invalid_intrinsic_exception import InvalidSymbolException
@@ -145,6 +146,8 @@ class IntrinsicsSymbolTable:
         self.default_type_resolver = default_type_resolver or self.get_default_type_resolver()
         self.common_attribute_resolver = common_attribute_resolver or self.get_default_attribute_resolver()
         self.default_pseudo_resolver = self.get_default_pseudo_resolver()
+        self._function_name_resolver: Optional[IntrinsicResolver] = None
+        self._resolving_function_names: Set[str] = set()
 
     def get_default_pseudo_resolver(self):
         return {
@@ -270,6 +273,10 @@ class IntrinsicsSymbolTable:
         partition_name = self.handle_pseudo_partition()
         if service_name == "lambda":
             resource_name = self._get_function_name(logical_id)
+            if not isinstance(resource_name, str):
+                raise InvalidSymbolException(
+                    f"Unable to resolve FunctionName '{resource_name}' for resource '{logical_id}'"
+                )
             resource_name = self.logical_id_translator.get(resource_name) or resource_name
 
             str_format = "arn:{partition_name}:{service_name}:{aws_region}:{account_id}:function:{resource_name}"
@@ -286,6 +293,25 @@ class IntrinsicsSymbolTable:
             account_id=account_id,
             resource_name=resource_name,
         )
+
+    def _resolve_function_name(self, logical_id: str, function_name: Dict[str, Any]) -> Any:
+        """
+        Resolves an intrinsic FunctionName definition so lambda ARNs reflect dynamic names
+        even before or out of resource iteration order.
+        """
+        if logical_id in self._resolving_function_names:
+            raise InvalidSymbolException(f"Circular reference detected while resolving FunctionName for '{logical_id}'")
+
+        if self._function_name_resolver is None:
+            self._function_name_resolver = IntrinsicResolver(template=self._template, symbol_resolver=self)
+
+        self._resolving_function_names.add(logical_id)
+        try:
+            return self._function_name_resolver.intrinsic_property_resolver(
+                function_name, ignore_errors=False, parent_function=IntrinsicsSymbolTable.CFN_LAMBDA_FUNCTION_NAME
+            )
+        finally:
+            self._resolving_function_names.discard(logical_id)
 
     def _get_function_name(self, logical_id):
         """
@@ -313,6 +339,8 @@ class IntrinsicsSymbolTable:
             return logical_id
 
         resource_name = resource_properties.get(IntrinsicsSymbolTable.CFN_LAMBDA_FUNCTION_NAME)
+        if isinstance(resource_name, dict):
+            resource_name = self._resolve_function_name(logical_id, resource_name)
         return resource_name or logical_id
 
     def get_translation(self, logical_id, resource_attributes=IntrinsicResolver.REF):

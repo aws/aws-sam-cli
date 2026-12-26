@@ -50,3 +50,57 @@ class TestSamBaseProvider_get_template(TestCase):
             template, parameter_values=called_parameter_values, language_extension_result=None
         )
         translator_instance.run_plugins.assert_called_once()
+
+    def test_authorizer_function_arn_with_intrinsic_function_name(self):
+        template = {
+            "Transform": "AWS::Serverless-2016-10-31",
+            "Parameters": {"StageName": {"Type": "String", "Default": "dev"}},
+            "Resources": {
+                "MyApi": {
+                    "Type": "AWS::Serverless::Api",
+                    "Properties": {
+                        "StageName": {"Fn::Sub": "${StageName}"},
+                        "Auth": {
+                            "DefaultAuthorizer": "MyLambdaAuthorizer",
+                            "Authorizers": {
+                                "MyLambdaAuthorizer": {
+                                    "FunctionPayloadType": "REQUEST",
+                                    "FunctionArn": {"Fn::GetAtt": ["MyAuthFunction", "Arn"]},
+                                    "Identity": {"Headers": ["Authorization"]},
+                                }
+                            },
+                        },
+                    },
+                },
+                "MyFunction": {
+                    "Type": "AWS::Serverless::Function",
+                    "Properties": {
+                        "CodeUri": "./src/MyFunction",
+                        "Handler": "index.handler",
+                        "Runtime": "python3.13",
+                        "Events": {
+                            "GetRoot": {
+                                "Type": "Api",
+                                "Properties": {"RestApiId": {"Ref": "MyApi"}, "Path": "/", "Method": "get"},
+                            }
+                        },
+                    },
+                },
+                "MyAuthFunction": {
+                    "Type": "AWS::Serverless::Function",
+                    "Properties": {
+                        "FunctionName": {"Fn::Sub": "MyAuthFunction-${StageName}"},
+                        "CodeUri": "./src/MyAuthFunction",
+                        "Handler": "index.handler",
+                        "Runtime": "python3.13",
+                    },
+                },
+            },
+        }
+
+        result = SamBaseProvider.get_template(template, {})
+
+        self.assertEqual(
+            result["Resources"]["MyApi"]["Properties"]["Auth"]["Authorizers"]["MyLambdaAuthorizer"]["FunctionArn"],
+            "arn:aws:lambda:us-east-1:123456789012:function:MyAuthFunction-dev",
+        )
