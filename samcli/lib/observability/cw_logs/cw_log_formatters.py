@@ -4,6 +4,7 @@ Contains all mappers (formatters) for CloudWatch logs
 
 import json
 import logging
+import sys
 from json import JSONDecodeError
 from typing import Any
 
@@ -73,11 +74,24 @@ class CWJsonFormatter(ObservabilityEventMapper[CWLogEvent]):
         try:
             if event.message.startswith("{"):
                 msg_dict = json.loads(event.message)
-                event.message = json.dumps(msg_dict, indent=2)
+                event.message = self._dump(msg_dict)
         except JSONDecodeError as err:
             LOG.debug("Can't decode string (%s) as JSON. Error (%s)", event.message, err)
 
         return event
+
+    @staticmethod
+    def _dump(msg_dict: Any) -> str:
+        """
+        Serializes the message keeping non-ASCII characters readable. Falls back to \\uXXXX escapes if the result
+        can't be printed with the encoding of stdout (e.g. redirected output on Windows, or a lone surrogate).
+        """
+        formatted = json.dumps(msg_dict, indent=2, ensure_ascii=False)
+        try:
+            formatted.encode(getattr(sys.stdout, "encoding", None) or "utf-8")
+        except UnicodeError:
+            return json.dumps(msg_dict, indent=2)
+        return formatted
 
 
 class CWPrettyPrintFormatter(ObservabilityEventMapper[CWLogEvent]):
