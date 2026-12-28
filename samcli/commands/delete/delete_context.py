@@ -195,12 +195,14 @@ class DeleteContext:
                     retain_repos.append(logical_id)
         return retain_repos
 
-    def delete_ecr_companion_stack(self):
+    def delete_ecr_companion_stack(self, should_delete=None):
         """
         Delete the ECR companion stack and ECR repositories based
         on user input.
         """
-        delete_ecr_companion_stack_prompt = self.ecr_companion_stack_prompts()
+        delete_ecr_companion_stack_prompt = (
+            self.ecr_companion_stack_prompts() if should_delete is None else should_delete
+        )
         if delete_ecr_companion_stack_prompt or self.no_prompts:
             cf_ecr_companion_stack_template = self.cf_utils.get_stack_template(
                 self.companion_stack_name, TEMPLATE_STAGE
@@ -276,25 +278,16 @@ class DeleteContext:
 
         retain_resources = self.ecr_repos_prompts(template)
 
-        # ECR companion stack delete prompts, if it exists
+        # ECR companion stack delete prompts, if it exists. Ask now, but only
+        # act after the main stack is gone (see below).
         companion_stack = CompanionStack(self.stack_name)
 
         ecr_companion_stack_exists = self.cf_utils.can_delete_stack(stack_name=companion_stack.stack_name)
+        delete_companion_stack = False
         if ecr_companion_stack_exists:
             LOG.debug("ECR Companion stack found for the input stack")
             self.companion_stack_name = companion_stack.stack_name
-            self.delete_ecr_companion_stack()
-
-        # Delete the artifacts and retain resources user selected not to delete
-        template.delete(retain_resources=retain_resources)
-
-        # Delete the CF template file in S3
-        if self.delete_cf_template_file:
-            self.s3_uploader.delete_artifact(remote_path=self.cf_template_file_name)
-
-        # Delete the folder of artifacts if s3_bucket and s3_prefix provided
-        elif self.delete_artifacts_folder:
-            self.s3_uploader.delete_prefix_artifacts()
+            delete_companion_stack = self.ecr_companion_stack_prompts()
 
         # Find retained Web Functions now, while nested stacks still exist
         retained = retained_web_functions(
@@ -316,6 +309,23 @@ class DeleteContext:
                 deployment_config=self._deployment_config,
             )
             self.cf_utils.wait_for_delete(self.stack_name)
+
+        # The stack is gone, so it is now safe to delete the artifacts it
+        # referenced. Deleting them first would leave still-deployed
+        # functions without their code zips/images if stack deletion failed.
+        if ecr_companion_stack_exists:
+            self.delete_ecr_companion_stack(should_delete=delete_companion_stack)
+
+        # Delete the artifacts and retain resources user selected not to delete
+        template.delete(retain_resources=retain_resources)
+
+        # Delete the CF template file in S3
+        if self.delete_cf_template_file:
+            self.s3_uploader.delete_artifact(remote_path=self.cf_template_file_name)
+
+        # Delete the folder of artifacts if s3_bucket and s3_prefix provided
+        elif self.delete_artifacts_folder:
+            self.s3_uploader.delete_prefix_artifacts()
 
         # Delete the code bucket after the stack (revisions read from it), unless a Web Function is retained
         if retained:
