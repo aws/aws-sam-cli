@@ -457,6 +457,9 @@ class LocalApigwService(BaseLocalService):
         # the Lambda Event 2.0 is only used for the HTTP API gateway with defined payload format version equal 2.0
         # or none, as the default value to be used is 2.0
         # https://docs.aws.amazon.com/apigatewayv2/latest/api-reference/apis-apiid-integrations.html#apis-apiid-integrations-prop-createintegrationinput-payloadformatversion
+        # HTTP API Gateway does not support BinaryMediaTypes; only REST API routes use them.
+        binary_types = self.api.binary_media_types if route.event_type == Route.API else []
+
         if route.event_type == Route.HTTP and route.payload_format_version in [None, "2.0"]:
             apigw_endpoint = PathConverter.convert_path_to_api_gateway(endpoint)
             route_key = self._v2_route_key(method, apigw_endpoint, route.is_default_route)
@@ -464,7 +467,7 @@ class LocalApigwService(BaseLocalService):
             return construct_v2_event_http(
                 flask_request=flask_request,
                 port=self.port,
-                binary_types=self.api.binary_media_types,
+                binary_types=binary_types,
                 stage_name=self.api.stage_name,
                 stage_variables=self.api.stage_variables,
                 route_key=route_key,
@@ -476,7 +479,7 @@ class LocalApigwService(BaseLocalService):
         return construct_v1_event(
             flask_request=flask_request,
             port=self.port,
-            binary_types=self.api.binary_media_types,
+            binary_types=binary_types,
             stage_name=self.api.stage_name,
             stage_variables=self.api.stage_variables,
             operation_name=route_key,
