@@ -70,7 +70,7 @@ rust-tests = [
     "ziglang==0.17.1",
 ]
 pre-dev = [
-    "ruff==0.16.10",
+    "ruff==0.17.8",
 ]
 dev = [
     "aws-sam-cli[pre-dev]",
