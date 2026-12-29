@@ -67,7 +67,7 @@ dependencies = [
 # workflows so Dependabot keeps them current; kept out of `dev` since only Rust jobs need it.
 rust-tests = [
     "cargo-lambda==1.9.2",
-    "ziglang==0.16.0",
+    "ziglang==0.17.1",
 ]
 pre-dev = [
     "ruff==0.16.10",
