@@ -2085,6 +2085,7 @@ class TestHttpApiCorsResponseHeaders(TestCase):
         allow_origin="http://localhost:5173",
         allow_methods="GET,OPTIONS",
         allow_headers="content-type",
+        allow_credentials=None,
         max_age=600,
         expose_headers="x-total-count,content-disposition",
     )
