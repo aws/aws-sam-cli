@@ -228,12 +228,18 @@ def resource_not_packageable(resource_dict):
 
 
 def zip_and_upload(local_path: str, uploader: S3Uploader, extension: Optional[str], zip_method: Callable) -> str:
-    with zip_folder(local_path, zip_method=zip_method) as (zip_file, md5_hash):
+    md5_hash = dir_checksum(local_path, followlinks=True)
+    # The object name depends only on the folder's content, so don't compress a folder that is already uploaded
+    existing_url = uploader.find_duplicate(md5_hash, extension=extension)
+    if existing_url:
+        return existing_url
+
+    with zip_folder(local_path, zip_method=zip_method, md5_hash=md5_hash) as (zip_file, _):
         return uploader.upload_with_dedup(zip_file, precomputed_md5=md5_hash, extension=extension)
 
 
 @contextmanager
-def zip_folder(folder_path, zip_method):
+def zip_folder(folder_path, zip_method, md5_hash: Optional[str] = None):
     """
     Zip the entire folder and return a file to the zip. Use this inside
     a "with" statement to cleanup the zipfile after it is used.
@@ -244,6 +250,8 @@ def zip_folder(folder_path, zip_method):
         The path of the folder to zip
     zip_method : Callable
         Callable function that takes in a file name and source_path and zips accordingly.
+    md5_hash : str, optional
+        dir_checksum of the folder, if the caller already computed it
 
     Yields
     ------
@@ -252,7 +260,7 @@ def zip_folder(folder_path, zip_method):
     md5hash : str
         The md5 hash of the directory
     """
-    md5hash = dir_checksum(folder_path, followlinks=True)
+    md5hash = md5_hash or dir_checksum(folder_path, followlinks=True)
     filename = os.path.join(tempfile.mkdtemp(), "data-" + md5hash)
 
     zipfile_name = zip_method(filename, folder_path)

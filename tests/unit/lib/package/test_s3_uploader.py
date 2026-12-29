@@ -293,6 +293,23 @@ class TestS3Uploader(TestCase):
                 s3_url, "s3://{0}/{1}/{2}.zip".format(self.bucket_name, self.prefix, file_checksum(f.name))
             )
 
+    def test_find_duplicate(self):
+        s3_uploader = S3Uploader(s3_client=self.s3, bucket_name=self.bucket_name, prefix=self.prefix)
+
+        url = s3_uploader.find_duplicate("abc", extension="template")
+
+        self.assertEqual(url, "s3://{0}/{1}/abc.template".format(self.bucket_name, self.prefix))
+        self.s3.head_object.assert_called_once_with(Bucket=self.bucket_name, Key="mock-prefix/abc.template")
+
+        self.s3.head_object.side_effect = ClientError(error_response={}, operation_name="head_object")
+        self.assertIsNone(s3_uploader.find_duplicate("abc"))
+
+    def test_find_duplicate_with_force_upload(self):
+        s3_uploader = S3Uploader(s3_client=self.s3, bucket_name=self.bucket_name, force_upload=True)
+
+        self.assertIsNone(s3_uploader.find_duplicate("abc"))
+        self.s3.head_object.assert_not_called()
+
     def test_get_version_of_artifact(self):
         s3_uploader = S3Uploader(
             s3_client=self.s3,
