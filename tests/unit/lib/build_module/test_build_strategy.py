@@ -1,4 +1,5 @@
 import itertools
+import os
 from copy import deepcopy
 from typing import List, Dict
 from unittest import TestCase
@@ -687,8 +688,8 @@ class TestIncrementalBuildStrategy(TestCase):
         self.build_strategy = IncrementalBuildStrategy(
             self.build_graph,
             self.delegate_build_strategy,
-            Mock(),
-            Mock(),
+            "base_dir",
+            None,
         )
 
     @parameterized.expand(
@@ -742,7 +743,10 @@ class TestIncrementalBuildStrategy(TestCase):
         patched_manifest_hash.return_value = patched_manifest_hash_instance
 
         given_layer_build_def = Mock(
-            manifest_hash=build_toml_manifest_hash, functions=[Mock()], dependencies_dir=dependency_dir
+            codeuri="codeuri",
+            manifest_hash=build_toml_manifest_hash,
+            functions=[Mock()],
+            dependencies_dir=dependency_dir,
         )
         given_layer_build_def.layer.compatible_architectures = None
         self.build_graph.get_function_build_definitions.return_value = []
@@ -1073,3 +1077,25 @@ class WorkspaceAwareBuildStrategyTest(TestCase):
         self.delegate.__exit__.assert_called_once()
         self.delegate._build_layers.assert_called_once_with(build_graph)
         self.assertEqual(result, {"function0": "artifacts"})
+
+
+class TestIncrementalBuildStrategyEmptyRequirements(TestCase):
+    @parameterized.expand(
+        [
+            ("", "python3.13", None, True),
+            ("# from the runtime\n\n", "python3.13", "python3.13", True),
+            ("requests\n", "python3.13", None, False),
+            ("-r other.txt\n", "python3.13", None, False),
+            ("", "python3.13", "makefile", False),
+            ("", "nodejs22.x", None, False),
+        ]
+    )
+    def test_dependencies_dir_of_empty_requirements(self, requirements, runtime, build_method, created):
+        with osutils.mkdir_temp() as base_dir:
+            Path(base_dir, "requirements.txt").write_text(requirements)
+            dependencies_dir = os.path.join(base_dir, "deps", "uuid")
+            strategy = IncrementalBuildStrategy(Mock(), Mock(), base_dir, None)
+
+            strategy._create_empty_dependencies_dir(Mock(dependencies_dir=dependencies_dir), ".", runtime, build_method)
+
+            self.assertEqual(os.path.isdir(dependencies_dir), created)
