@@ -39,7 +39,7 @@ class Events:
 
         this_folder = os.path.dirname(os.path.abspath(__file__))
         file_name = os.path.join(this_folder, "event-mapping.json")
-        with open(file_name) as f:
+        with open(file_name, encoding="utf-8") as f:
             self.event_mapping = json.load(f)
 
     def transform(self, tags: Dict[str, Any], values_to_sub: Dict[str, Any]) -> Dict[str, Any]:
@@ -190,7 +190,7 @@ class Events:
         file_path = os.path.join(this_folder, "events", service_name, file_name)
 
         # open the file
-        with open(file_path) as f:
+        with open(file_path, encoding="utf-8") as f:
             data = json.load(f)
 
         data = json.dumps(data, indent=2)
