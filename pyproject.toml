@@ -76,7 +76,7 @@ dev = [
     "aws-sam-cli[pre-dev]",
     "coverage==7.16.2",
     "pytest-cov==7.1.0",
-    "mypy==2.4.0",
+    "mypy==2.5.0",
     "types-pywin32==312.0.0.20261224",
     "types-PyYAML==6.0.12.20261226",
     "types-chevron==0.14.2.20260408",
