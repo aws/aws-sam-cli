@@ -21,6 +21,9 @@ from tests.testing_utils import (
 # 30 seconds on the Windows runners
 CALLBACK_ID_TIMEOUT = 120
 
+# Default port of the durable functions emulator; xdist worker N uses this port + N
+DURABLE_EMULATOR_PORT = 9014
+
 
 class DurableIntegBase(TestCase):
     """Base class for durable function integration tests."""
@@ -39,10 +42,27 @@ class DurableIntegBase(TestCase):
         """
         return f"{func.__name__}_{params[0][0].function_name}"
 
+    @staticmethod
+    def isolate_xdist_worker() -> str:
+        """Give this pytest-xdist worker its own emulator container and port, and return the worker id.
+
+        SAM CLI processes started by the tests inherit these variables, so the durable test classes can run
+        on several workers at once. Run them with --dist loadscope: the tests of one class share the
+        emulator's execution store in the class's working directory. Without xdist the defaults (one
+        emulator on port 9014) are kept.
+        """
+        worker = os.environ.get("PYTEST_XDIST_WORKER", "")
+        match = re.fullmatch(r"gw(\d+)", worker)
+        if match:
+            os.environ["DURABLE_EXECUTIONS_CONTAINER_NAME"] = f"sam-durable-execution-emulator-{worker}"
+            os.environ["DURABLE_EXECUTIONS_EMULATOR_PORT"] = str(DURABLE_EMULATOR_PORT + int(match.group(1)))
+        return worker
+
     @classmethod
     def build_durable_functions(cls):
-        """Run sam build for durable functions."""
-        cls.build_dir = Path(cls.test_data_path, "durable", ".aws-sam", "build")
+        """Run sam build for durable functions, into a build directory of this xdist worker."""
+        worker = cls.isolate_xdist_worker()
+        cls.build_dir = Path(cls.test_data_path, "durable", f".aws-sam{'-' + worker if worker else ''}", "build")
         cls.built_template_path = cls.build_dir / "template.yaml"
 
         build_command = get_build_command_list(template_path=cls.template_path, build_dir=cls.build_dir)
