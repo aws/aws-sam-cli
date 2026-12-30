@@ -218,7 +218,8 @@ jobs:
       - name: uv install setuptools in Python3.12
         run: uv pip install --break-system-packages --python "$(uv python find 3.12)" --upgrade pip setuptools
       - name: Run integration tests for ${{ matrix.tests_config.name }}
-        run: pytest -vv ${{ matrix.tests_config.params }}
+        # loadgroup honors the xdist_group markers, e.g. the telemetry tests share one fixed server port
+        run: pytest -vv --dist loadgroup ${{ matrix.tests_config.params }}
 
   # The durable lane runs on its own so the other lanes do not wait for its images to be fetched.
   # Its functions are all python3.13, so it needs no other toolchain.
@@ -284,31 +285,21 @@ jobs:
         python:
           - "3.10"
           - "3.11"
+        # samdev starts in about a second, so a full smoke run takes a few minutes. Linux runs it in one job,
+        # Windows in two.
         tests_config:
-          - name: "Smoke Tests - First Half"
+          - name: "Smoke & Functional Tests"
             os: ubuntu-latest
+            params: "-n 4 tests/smoke tests/functional"
+            env_vars: ""
+          - name: "Smoke Tests - First Half"
+            os: windows-latest
             params: "-n 4 tests/smoke"
             env_vars: "first-half"
           - name: "Smoke Tests - Second Half & Functional Tests"
-            os: ubuntu-latest
+            os: windows-latest
             params: "-n 4 tests/smoke tests/functional"
             env_vars: "second-half"
-          - name: "Smoke Tests - First Quarter"
-            os: windows-latest
-            params: "-n 4 tests/smoke"
-            env_vars: "first-quarter"
-          - name: "Smoke Tests - Second Quarter"
-            os: windows-latest
-            params: "-n 4 tests/smoke"
-            env_vars: "second-quarter"
-          - name: "Smoke Tests - Third Quarter"
-            os: windows-latest
-            params: "-n 4 tests/smoke"
-            env_vars: "third-quarter"
-          - name: "Smoke Tests - Fourth Quarter & Functional Tests"
-            os: windows-latest
-            params: "-n 4 tests/smoke tests/functional"
-            env_vars: "fourth-quarter"
     steps:
       - uses: actions/checkout@v7
       - name: Set TEMP to D:/Temp
