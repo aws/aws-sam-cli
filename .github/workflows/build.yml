@@ -213,6 +213,13 @@ jobs:
       - name: Install Rust toolchain and cargo-lambda
         if: matrix.os == 'ubuntu-latest' && contains(matrix.tests_config.tools, 'rust')
         run: bash tests/install-rust.sh --uv
+      # Every Rust test builds its project from scratch with the same dependencies; sccache compiles them
+      # once per job. Its local disk cache only lives as long as the job.
+      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        if: matrix.os == 'ubuntu-latest' && contains(matrix.tests_config.tools, 'rust')
+      - name: Compile Rust through sccache
+        if: matrix.os == 'ubuntu-latest' && contains(matrix.tests_config.tools, 'rust')
+        run: echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"
       - name: Init samdev
         run: make init
       - name: uv install setuptools in Python3.12
