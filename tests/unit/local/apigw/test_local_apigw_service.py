@@ -2108,7 +2108,9 @@ class TestHttpApiCorsResponseHeaders(TestCase):
         service = LocalApigwService(api, runner, port=3000)
         service.create()
 
-        response = service._app.test_client().get("/items", headers={"Origin": origin})
+        # The event tracker is shared by the whole test run, so don't add events to it
+        with patch("samcli.local.apigw.local_apigw_service.EventTracker.track_event"):
+            response = service._app.test_client().get("/items", headers={"Origin": origin})
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.headers["x-total-count"], "42")
