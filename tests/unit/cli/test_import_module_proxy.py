@@ -30,7 +30,7 @@ class TestImportModuleProxy(TestCase):
         if cls.original_import_module:
             importlib.import_module = cls.original_import_module
 
-    @parameterized.expand(hidden_imports.SAM_CLI_HIDDEN_IMPORTS)
+    @parameterized.expand(sorted(hidden_imports.SAM_CLI_HIDDEN_IMPORTS))
     def test_import_should_succeed_for_a_defined_hidden_package(self, package):
         if package == "samcli.hook_packages.terraform.copy_terraform_built_artifacts":
             self.skipTest(
