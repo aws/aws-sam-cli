@@ -287,8 +287,11 @@ def make_zip_with_permissions(file_name, source_root, permission_mappers: List[P
     compression_type = zipfile.ZIP_DEFLATED
     with open(zipfile_name, "wb") as f:
         with contextlib.closing(zipfile.ZipFile(f, "w", compression_type)) as zf:
-            for root, _, files in os.walk(source_root, followlinks=True):
-                for filename in files:
+            for root, dirs, files in os.walk(source_root, followlinks=True):
+                # Sort in place so ZIP entry order does not depend on filesystem listing order.
+                # os.walk is top-down, so sorting dirs also fixes the order subdirectories are visited.
+                dirs.sort()
+                for filename in sorted(files):
                     full_path = os.path.join(root, filename)
                     relative_path = os.path.relpath(full_path, source_root)
                     with open(full_path, "rb") as data:
