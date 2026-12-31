@@ -238,9 +238,6 @@ jobs:
       - name: Run integration tests for ${{ matrix.tests_config.name }}
         # loadgroup honors the xdist_group markers, e.g. the telemetry tests share one fixed server port
         run: pytest -vv --dist loadgroup ${{ matrix.tests_config.params }}
-      - name: "TEMPORARY: time the Rust tests"
-        if: matrix.os == 'ubuntu-latest' && matrix.tests_config.name == 'integ-buildcmd-main' && matrix.python == '3.11'
-        run: pytest -p no:xdist -o log_cli=true -o log_cli_level=INFO -o "log_cli_format=%(asctime)s %(message)s" tests/integration/buildcmd/test_build_cmd_rust.py -k "Rust_1 or Rust_2" 2>&1 | grep -E "asctime|Finished|Compiling lambda_runtime |Invoking|PASSED|FAILED|^20[0-9-]+ [0-9:,]+ (Running|Stderr)" | cut -c1-220
 
   # The durable lane runs on its own so the other lanes do not wait for its images to be fetched.
   # Its functions are all python3.13, so it needs no other toolchain.
