@@ -29,6 +29,7 @@ jobs:
       - make-pr
       - validate-schema
       - integration-tests
+      - durable-functions-tests
       - smoke-and-functional-tests
       - docker-disabled
     steps:
@@ -37,6 +38,7 @@ jobs:
           needs.make-pr.result != 'success' ||
           needs.validate-schema.result != 'success' ||
           needs.integration-tests.result != 'success' ||
+          needs.durable-functions-tests.result != 'success' ||
           needs.smoke-and-functional-tests.result != 'success' ||
           needs.docker-disabled.result != 'success'
         run: exit 1
@@ -60,10 +62,11 @@ jobs:
     steps:
     # This allows temp file creation on drive D, which won't trigger windows defender scan and leads to faster IO
     - name: Set TEMP to D:/Temp
+      shell: pwsh
       run: |
         mkdir "D:\\Temp"
-        echo "TEMP=D:\\Temp" >> $env:GITHUB_ENV  
-      if: ${{ matrix.os == 'windows-latest' }}
+        echo "TEMP=D:\\Temp" >> $env:GITHUB_ENV
+      if: runner.os == 'Windows'
     - uses: actions/checkout@v7
     - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       with:
@@ -116,9 +119,7 @@ jobs:
 
   integration-tests:
     name: Integ / ${{ matrix.os }} / ${{ matrix.python }} / ${{ matrix.tests_config.name }}
-    needs: durable-test-images
-    # Run even if the images could not be fetched; the durable lane then pulls them itself.
-    if: github.repository_owner == 'aws' && !cancelled()
+    if: github.repository_owner == 'aws'
     runs-on: ${{ matrix.os }}
     env:
       AWS_DEFAULT_REGION: us-east-1
@@ -139,23 +140,28 @@ jobs:
           - "3.10"
           - "3.11"
         # folders that is commented below requires credentials, no need to spare time to run them
+        # tools lists the toolchains a lane builds with, so each lane only installs those
         tests_config:
           - name: "integ-buildcmd-arm64"
             params: "-n 2 --reruns 3 -m 'not pr_skip' tests/integration/buildcmd/test_build_cmd_arm64.py"
+            tools: "go ruby node java dotnet rust"
           - name: "integ-buildcmd-python"
             params: "-n 2 --reruns 3 -m 'not pr_skip' tests/integration/buildcmd/test_build_cmd_python.py"
+            tools: ""
           - name: "integ-buildcmd-main"
             params: "-n 2 --reruns 3 -m 'not pr_skip' tests/integration/buildcmd/test_build_cmd_dotnet.py tests/integration/buildcmd/test_build_cmd_provided.py tests/integration/buildcmd/test_build_cmd_rust.py tests/integration/buildcmd/test_build_cmd_node.py"
+            tools: "node dotnet rust"
           - name: "integ-buildcmd-java"
             params: "-n 3 --reruns 5 tests/integration/buildcmd/test_build_cmd_java.py"
+            tools: "java"
           - name: "integ-buildcmd-other"
             params: "-n 2 --reruns 3 -m 'not requires_credential' tests/integration/buildcmd --ignore=tests/integration/buildcmd/test_build_cmd_arm64.py --ignore=tests/integration/buildcmd/test_build_cmd_dotnet.py --ignore=tests/integration/buildcmd/test_build_cmd_provided.py --ignore=tests/integration/buildcmd/test_build_cmd_rust.py --ignore=tests/integration/buildcmd/test_build_cmd_python.py --ignore=tests/integration/buildcmd/test_build_cmd_node.py --ignore=tests/integration/buildcmd/test_build_cmd_java.py"
+            tools: "go ruby node java dotnet rust"
           #- "delete"
           #- "deploy"
           - name: "integ-all-other"
             params: "-n 2 --reruns 3 -m 'not pr_skip and not requires_credential' tests/integration/init tests/integration/local tests/integration/pipeline tests/integration/root tests/integration/scripts tests/integration/telemetry tests/integration/docs --ignore=tests/integration/local/invoke/test_invoke_durable.py --ignore=tests/integration/local/start_api/test_start_api_durable.py --ignore=tests/integration/local/start_lambda/test_start_lambda_durable.py"
-          - name: "durable-functions"
-            params: "--reruns 3 tests/integration/local/invoke/test_invoke_durable.py tests/integration/local/start_api/test_start_api_durable.py tests/integration/local/start_lambda/test_start_lambda_durable.py"
+            tools: "go ruby node java dotnet rust"
           #- "list"
           #- "logs"
           #- "package"
@@ -163,17 +169,14 @@ jobs:
           #- "sync"
           #- "traces"
           #- "validate"
-        exclude:
-          - os: windows-latest
-            tests_config:
-              name: "durable-functions"
     steps:
       - uses: actions/checkout@v7
       - name: Set TEMP to D:/Temp
+        shell: pwsh
         run: |
           mkdir "D:\\Temp"
-          echo "TEMP=D:\\Temp" >> $env:GITHUB_ENV  
-        if: ${{ matrix.os == 'windows-latest' }}
+          echo "TEMP=D:\\Temp" >> $env:GITHUB_ENV
+        if: runner.os == 'Windows'
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           python-version: ${{ matrix.python }}
@@ -181,15 +184,19 @@ jobs:
       - name: Install Python versions
         run: bash tests/setup-python-uv.sh 3.9 3.10 3.11 3.12 3.13 3.14 3.15 ${{ matrix.python }}
       - uses: actions/setup-go@v7
+        if: contains(matrix.tests_config.tools, 'go')
         with:
           go-version: '1.19'
       - uses: ruby/setup-ruby@34b365e1e32b15356c6b9ac5c747c8bcfc9ffd5b # v1
+        if: contains(matrix.tests_config.tools, 'ruby')
         with:
           ruby-version: "3.3"
       - uses: actions/setup-node@v7
+        if: contains(matrix.tests_config.tools, 'node')
         with:
           node-version: 24
       - uses: actions/setup-java@v6
+        if: contains(matrix.tests_config.tools, 'java')
         with:
           distribution: 'corretto'
           java-version: |
@@ -199,19 +206,69 @@ jobs:
             21
             25
       - uses: actions/setup-dotnet@v6
+        if: contains(matrix.tests_config.tools, 'dotnet')
         with:
           dotnet-version: '10.0.x'
        # Install and configure Rust & Cargo Lambda
       - name: Install Rust toolchain and cargo-lambda
-        if: ${{ matrix.os == 'ubuntu-latest' }}
+        if: matrix.os == 'ubuntu-latest' && contains(matrix.tests_config.tools, 'rust')
         run: bash tests/install-rust.sh --uv
+      # Every Rust test builds its project from scratch with the same dependencies; sccache compiles them
+      # once per job. Its local disk cache only lives as long as the job.
+      - name: Compile Rust through sccache
+        if: matrix.os == 'ubuntu-latest' && contains(matrix.tests_config.tools, 'rust')
+        env:
+          SCCACHE_VERSION: v0.23.0
+          SCCACHE_SHA256: 14a7dbbc66390341a5107c442d01e2c79b384d9730eaa5e480c7fbb75133fecb
+        run: |
+          archive="sccache-$SCCACHE_VERSION-x86_64-unknown-linux-musl"
+          curl --proto '=https' --tlsv1.2 --retry 5 -fsSL -o "$RUNNER_TEMP/sccache.tar.gz" \
+            "https://github.com/mozilla/sccache/releases/download/$SCCACHE_VERSION/$archive.tar.gz"
+          echo "$SCCACHE_SHA256  $RUNNER_TEMP/sccache.tar.gz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/sccache.tar.gz" -C "$RUNNER_TEMP"
+          echo "RUSTC_WRAPPER=$RUNNER_TEMP/$archive/sccache" >> "$GITHUB_ENV"
       - name: Init samdev
         run: make init
       - name: uv install setuptools in Python3.12
         run: uv pip install --break-system-packages --python "$(uv python find 3.12)" --upgrade pip setuptools
+      - name: Run integration tests for ${{ matrix.tests_config.name }}
+        # loadgroup honors the xdist_group markers, e.g. the telemetry tests share one fixed server port
+        run: pytest -vv --dist loadgroup ${{ matrix.tests_config.params }}
+
+  # The durable lane runs on its own so the other lanes do not wait for its images to be fetched.
+  # Its functions are all python3.13, so it needs no other toolchain.
+  durable-functions-tests:
+    name: Integ / ubuntu-latest / ${{ matrix.python }} / durable-functions
+    needs: durable-test-images
+    # Run even if the images could not be fetched; the lane then pulls them itself.
+    if: github.repository_owner == 'aws' && !cancelled()
+    runs-on: ubuntu-latest
+    env:
+      AWS_DEFAULT_REGION: us-east-1
+      SAM_CLI_DEV: "1"
+      CI: true
+      FORCE_RUN_DOCKER_TEST: "1"
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        python:
+          - "3.10"
+          - "3.11"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: ${{ matrix.python }}
+          cache-python: false
+      - name: Install Python versions
+        run: bash tests/setup-python-uv.sh 3.13 ${{ matrix.python }}
+      - name: Init samdev
+        run: make init
       - uses: actions/download-artifact@v8
         id: durable-test-images
-        if: matrix.tests_config.name == 'durable-functions'
         continue-on-error: true
         with:
           name: durable-test-images
@@ -222,10 +279,10 @@ jobs:
           gunzip -c images.tar.gz | docker load
           rm images.tar.gz
           echo "SAM_SKIP_PULL_IMAGE=1" >> "$GITHUB_ENV"
-      - name: Run integration tests for ${{ matrix.tests_config.name }}
-        run: pytest -vv ${{ matrix.tests_config.params }}
-        env:
-          FORCE_RUN_DOCKER_TEST: ${{ matrix.tests_config.name == 'durable-functions' && '1' || '' }}
+      - name: Run integration tests for durable-functions
+        # Each worker gets its own emulator; the xdist groups keep tests that share an execution store on one
+        # worker (see DurableIntegBase.isolate_xdist_worker)
+        run: pytest -vv -n 2 --dist loadgroup --reruns 3 tests/integration/local/invoke/test_invoke_durable.py tests/integration/local/start_api/test_start_api_durable.py tests/integration/local/start_lambda/test_start_lambda_durable.py
 
   smoke-and-functional-tests:
     name: ${{ matrix.tests_config.name }} / ${{ matrix.tests_config.os }} / ${{ matrix.python }}
@@ -243,38 +300,29 @@ jobs:
         python:
           - "3.10"
           - "3.11"
+        # samdev starts in about a second, so a full smoke run takes a few minutes. Linux runs it in one job,
+        # Windows in two.
         tests_config:
-          - name: "Smoke Tests - First Half"
+          - name: "Smoke & Functional Tests"
             os: ubuntu-latest
+            params: "-n 4 tests/smoke tests/functional"
+            env_vars: ""
+          - name: "Smoke Tests - First Half"
+            os: windows-latest
             params: "-n 4 tests/smoke"
             env_vars: "first-half"
           - name: "Smoke Tests - Second Half & Functional Tests"
-            os: ubuntu-latest
+            os: windows-latest
             params: "-n 4 tests/smoke tests/functional"
             env_vars: "second-half"
-          - name: "Smoke Tests - First Quarter"
-            os: windows-latest
-            params: "-n 4 tests/smoke"
-            env_vars: "first-quarter"
-          - name: "Smoke Tests - Second Quarter"
-            os: windows-latest
-            params: "-n 4 tests/smoke"
-            env_vars: "second-quarter"
-          - name: "Smoke Tests - Third Quarter"
-            os: windows-latest
-            params: "-n 4 tests/smoke"
-            env_vars: "third-quarter"
-          - name: "Smoke Tests - Fourth Quarter & Functional Tests"
-            os: windows-latest
-            params: "-n 4 tests/smoke tests/functional"
-            env_vars: "fourth-quarter"
     steps:
       - uses: actions/checkout@v7
       - name: Set TEMP to D:/Temp
+        shell: pwsh
         run: |
           mkdir "D:\\Temp"
-          echo "TEMP=D:\\Temp" >> $env:GITHUB_ENV  
-        if: ${{ matrix.os == 'windows-latest' }}
+          echo "TEMP=D:\\Temp" >> $env:GITHUB_ENV
+        if: runner.os == 'Windows'
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           python-version: ${{ matrix.python }}
@@ -303,10 +351,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Set TEMP to D:/Temp
+        shell: pwsh
         run: |
           mkdir "D:\\Temp"
-          echo "TEMP=D:\\Temp" >> $env:GITHUB_ENV  
-        if: ${{ matrix.os == 'windows-latest' }}
+          echo "TEMP=D:\\Temp" >> $env:GITHUB_ENV
+        if: runner.os == 'Windows'
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           python-version: "3.10"
@@ -336,4 +385,4 @@ jobs:
         if: steps.run-docker-info.outcome == 'success'
         run: exit 1
       - name: Run tests without Docker
-        run: pytest -vv tests/integration/buildcmd/test_build_cmd_python.py -k TestBuildCommand_PythonFunctions_WithoutDocker
+        run: pytest -vv -n 4 tests/integration/buildcmd/test_build_cmd_python.py -k TestBuildCommand_PythonFunctions_WithoutDocker

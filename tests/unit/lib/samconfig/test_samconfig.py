@@ -21,12 +21,11 @@ from samcli.lib.utils import osutils
 
 class TestSamConfig(TestCase):
     def setUp(self):
-        self.config_dir = os.getcwd()
+        # A directory of its own, so tests running in parallel do not share a samconfig file
+        temp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(temp_dir.cleanup)
+        self.config_dir = temp_dir.name
         self.samconfig = SamConfig(self.config_dir)
-
-    def tearDown(self):
-        if self.samconfig.exists():
-            os.remove(self.samconfig.path())
 
     def _setup_config(self):
         self.samconfig.put(cmd_names=["local", "start", "api"], section="parameters", key="port", value=5401)

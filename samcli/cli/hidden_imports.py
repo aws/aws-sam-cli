@@ -4,17 +4,21 @@ Keeps list of hidden/dynamic imports that is being used in SAM CLI, so that pyin
 
 import pkgutil
 from types import ModuleType
+from typing import Set
 
 
-def walk_modules(module: ModuleType, visited: set) -> None:
-    """Recursively find all modules from a parent module"""
-    for pkg in pkgutil.walk_packages(module.__path__, module.__name__ + "."):
-        if pkg.name in visited:
-            continue
-        visited.add(pkg.name)
-        if pkg.ispkg:
-            submodule = __import__(pkg.name)
-            walk_modules(submodule, visited)
+def _raise(name: str) -> None:
+    raise ImportError(f"Failed to import package {name} while collecting hidden imports")
+
+
+def walk_modules(module: ModuleType, visited: Set[str]) -> None:
+    """Find all modules under a parent module and add their names to visited
+
+    pkgutil.walk_packages already descends into every subpackage (importing it to read its __path__), so a
+    single walk covers the whole tree. Import errors are raised, not skipped, so a broken module is not
+    silently left out of the hidden imports.
+    """
+    visited.update(pkg.name for pkg in pkgutil.walk_packages(module.__path__, module.__name__ + ".", onerror=_raise))
 
 
 samcli_modules = set(["samcli"])

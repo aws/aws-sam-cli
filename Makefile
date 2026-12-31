@@ -2,6 +2,10 @@
 # environment variable.
 SAM_CLI_TELEMETRY ?= 0
 
+# Number of pytest-xdist workers for the unit tests. "logical" uses one worker per logical CPU.
+# Set PYTEST_WORKERS=0 to run the unit tests in a single process.
+PYTEST_WORKERS ?= logical
+
 .PHONY: schema init-nightly init-latest-release setup-pytest
 
 # Initialize environment specifically for Github action tests using uv
@@ -28,19 +32,19 @@ init-latest-release:
 test:
 	# Run unit tests (excluding cfn_language_extensions) and fail if coverage falls below 94%
 	@echo "NOTE: Excluding cfn_language_extensions tests. Use 'make test-all' for full coverage."
-	pytest --cov samcli --cov schema --cov-report term-missing --cov-fail-under 94 tests/unit --ignore=tests/unit/lib/cfn_language_extensions --cov-config=.coveragerc_no_lang_ext
+	pytest -n $(PYTEST_WORKERS) --cov samcli --cov schema --cov-report term-missing --cov-fail-under 94 tests/unit --ignore=tests/unit/lib/cfn_language_extensions --cov-config=.coveragerc_no_lang_ext
 
 test-lang-ext:
 	# Run cfn_language_extensions unit tests with coverage
-	pytest --cov samcli.lib.cfn_language_extensions --cov-report term-missing --cov-fail-under 94 tests/unit/lib/cfn_language_extensions
+	pytest -n $(PYTEST_WORKERS) --cov samcli.lib.cfn_language_extensions --cov-report term-missing --cov-fail-under 94 tests/unit/lib/cfn_language_extensions
 
 test-all:
 	# Run all unit tests including cfn_language_extensions
-	pytest --cov samcli --cov schema --cov-report term-missing --cov-fail-under 94 tests/unit
+	pytest -n $(PYTEST_WORKERS) --cov samcli --cov schema --cov-report term-missing --cov-fail-under 94 tests/unit
 
 test-cov-report:
 	# Run all unit tests with html coverage report
-	pytest --cov samcli --cov schema --cov-report html --cov-fail-under 94 tests/unit
+	pytest -n $(PYTEST_WORKERS) --cov samcli --cov schema --cov-report html --cov-fail-under 94 tests/unit
 
 integ-test:
 	# Integration tests don't need code coverage
