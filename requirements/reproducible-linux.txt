@@ -900,9 +900,9 @@ python-dotenv==1.2.5 \
     --hash=sha256:073c49d7fb901a4825ab4a42bb8c4b18e1a13b7b920344888a6f40dc1f9ae300 \
     --hash=sha256:1167a9181eac99aaee333b23145ef2c9c4f616bb079738aa7f4ccd2bbcaac245
     # via aws-sam-cli (pyproject.toml)
-python-slugify==10.0.0 \
-    --hash=sha256:417c0ad5f367f79315686caf2753ff0a528b6dadd02888a9669d019359583f45 \
-    --hash=sha256:c6c7b3fa27e1890a60a48b667b51ba2ce93aa38f4338b6af9593315aa8068cc4
+python-slugify==10.0.1 \
+    --hash=sha256:2a6163ef8d3e0b2c9b7d5da446fdf52bfddcc330833ef9e1c69fd6813d65bfa7 \
+    --hash=sha256:b69543fb9bc065b751a7daf34936b3dcfb876627d45f75e20ff857ef5c25b6f3
     # via cookiecutter
 pytz==2026.6 \
     --hash=sha256:3b0fc2727707663d6e517936f444fd8a8b240f1fc32f4bf7ee03274245945284 \
