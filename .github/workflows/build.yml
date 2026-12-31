@@ -244,6 +244,9 @@ jobs:
       - name: Run integration tests for ${{ matrix.tests_config.name }}
         # loadgroup honors the xdist_group markers, e.g. the telemetry tests share one fixed server port
         run: pytest -vv --dist loadgroup ${{ matrix.tests_config.params }}
+      - name: Show sccache statistics
+        if: always() && env.RUSTC_WRAPPER != ''
+        run: '"$RUSTC_WRAPPER" --show-stats'
 
   # The durable lane runs on its own so the other lanes do not wait for its images to be fetched.
   # Its functions are all python3.13, so it needs no other toolchain.
