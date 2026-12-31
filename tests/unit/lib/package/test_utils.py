@@ -1,10 +1,14 @@
+import os
+import shutil
 import tempfile
+import zipfile
 from unittest import TestCase
+from unittest.mock import patch
 
 from parameterized import parameterized
 
 from samcli.lib.package import utils
-from samcli.lib.package.utils import zip_folder, make_zip
+from samcli.lib.package.utils import make_zip, zip_folder
 
 
 class TestPackageUtils(TestCase):
@@ -61,3 +65,46 @@ class TestPackageUtils(TestCase):
                     previous_md5_hash = md5_hash
                 else:
                     self.assertEqual(previous_md5_hash, md5_hash)
+
+    def test_make_zip_entry_order_is_independent_of_directory_listing_order(self):
+        source = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, source, True)
+        for relative_path in (
+            "zeta.txt",
+            "alpha.txt",
+            "middle.txt",
+            os.path.join("b", "two.txt"),
+            os.path.join("a", "one.txt"),
+        ):
+            full_path = os.path.join(source, relative_path)
+            os.makedirs(os.path.dirname(full_path), exist_ok=True)
+            with open(full_path, "w", encoding="utf-8") as handle:
+                handle.write(relative_path)
+
+        real_walk = os.walk
+
+        def reversed_walk(top, topdown=True, onerror=None, followlinks=False):
+            for root, dirs, files in real_walk(top, topdown=topdown, onerror=onerror, followlinks=followlinks):
+                # Reverse the lists os.walk owns, so later in-place sorting still controls recursion.
+                dirs.reverse()
+                files.reverse()
+                yield root, dirs, files
+
+        def zip_names_and_bytes(label, walk):
+            output_dir = tempfile.mkdtemp()
+            self.addCleanup(shutil.rmtree, output_dir, True)
+            outfile = os.path.join(output_dir, label)
+            with patch("os.walk", walk):
+                zipfile_name = make_zip(outfile, source)
+            with zipfile.ZipFile(zipfile_name, "r") as archive:
+                names = archive.namelist()
+            with open(zipfile_name, "rb") as handle:
+                data = handle.read()
+            return names, data
+
+        normal_names, normal_bytes = zip_names_and_bytes("normal", real_walk)
+        reversed_names, reversed_bytes = zip_names_and_bytes("reversed", reversed_walk)
+
+        self.assertEqual(normal_names, reversed_names)
+        self.assertEqual(normal_bytes, reversed_bytes)
+        self.assertEqual(normal_names, ["alpha.txt", "middle.txt", "zeta.txt", "a/one.txt", "b/two.txt"])
