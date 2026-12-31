@@ -4,6 +4,7 @@ import platform
 import logging
 import json
 import shutil
+import tempfile
 import time
 import uuid
 from pathlib import Path
@@ -30,6 +31,8 @@ IS_WINDOWS = platform.system().lower() == "windows"
 # Some wait time for code updates to be reflected on each service
 API_SLEEP = 5
 SFN_SLEEP = 5
+# Time for the old execution environments of a Lambda Managed Instance function to stop after a publish
+LMI_ROLLOUT_WAIT = 60
 CFN_PYTHON_VERSION_SUFFIX = os.environ.get("PYTHON_VERSION", "0.0.0").replace(".", "-")
 
 LOG = logging.getLogger(__name__)
@@ -803,16 +806,20 @@ class TestFunctionWithSkipBuild(TestSyncCodeBase):
         {"dependency_layer": False},
     ]
 )
-@pytest.mark.timeout(300)
+# One attempt takes about 7 minutes. The timer starts once and covers all attempts of --reruns,
+# so this leaves time for one full retry.
+@pytest.mark.timeout(900)
 @skipIf(
     SKIP_LMI_TESTS,
     'Skip LMI tests because required environment variables not set: "LMI_SUBNET_ID", "LMI_SECURITY_GROUP_ID"',
 )
-class TestSyncCodeLMI(TestSyncCodeBase):
+class TestSyncCodeLMI(SyncIntegBase):
     """Test sync code operations with Lambda Managed Instance functions"""
 
     template = "template-lmi-with-publish.yaml"
     folder = "code"
+    dependency_layer = None
+    parameter_overrides: Dict[str, str] = {}
 
     @classmethod
     def setUpClass(cls) -> None:
@@ -824,11 +831,52 @@ class TestSyncCodeLMI(TestSyncCodeBase):
             "SecurityGroupId": os.environ.get("LMI_SECURITY_GROUP_ID", ""),
         }
 
+    def setUp(self):
+        super().setUp()
+        # The test changes the function code, and --reruns does not run setUpClass again.
+        # Give each attempt its own copy of the project.
+        self.project_path = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.project_path, ignore_errors=True)
+        shutil.copytree(self.test_data_path.joinpath(self.folder), self.project_path, dirs_exist_ok=True)
+
+    def _wait_for_lambda_message(self, function_name: str, message: str) -> Dict[str, str]:
+        """
+        Invoke the function until it returns the message or LMI_ROLLOUT_WAIT ends. Return the last response body.
+
+        A publish to $LATEST.PUBLISHED is a rolling update. The old code can answer for some seconds
+        after Lambda reports that the update is successful.
+        """
+        deadline = time.monotonic() + LMI_ROLLOUT_WAIT
+        while True:
+            body: Dict[str, str] = json.loads(self._get_lambda_response(function_name))
+            if body.get("message") == message or time.monotonic() > deadline:
+                return body
+
     def test_sync_lmi_with_publish_to_latest_published(self):
         """Test sync with PublishToLatestPublished=true"""
+        template_path = self.project_path.joinpath("before", self.template)
+        stack_name = self._method_to_stack_name(self.id())
+        self.stacks.append({"name": stack_name})
+
+        # Create the stack here and not in a class fixture, so that each attempt starts with a new function
+        sync_command_list = self.get_sync_command_list(
+            template_file=template_path,
+            code=False,
+            watch=False,
+            dependency_layer=self.dependency_layer,
+            stack_name=stack_name,
+            parameter_overrides=self.parameter_overrides,
+            image_repository=self.ecr_repo_name,
+            s3_prefix=self.s3_prefix,
+            kms_key_id=self.kms_key,
+            tags="integ=true clarity=yes foo_bar=baz",
+        )
+        sync_process_execute = run_command_with_input(sync_command_list, "y\n".encode(), cwd=self.project_path)
+        self.assertEqual(sync_process_execute.process.returncode, 0)
+        self.assertIn("Stack creation succeeded. Sync infra completed.", str(sync_process_execute.stderr))
 
         # Get function name from stack
-        self.stack_resources = self._get_stacks(TestSyncCodeBase.stack_name)
+        self.stack_resources = self._get_stacks(stack_name)
         lambda_functions = self.stack_resources.get(AWS_LAMBDA_FUNCTION)
         function_name = next((f for f in lambda_functions if "LMIFunction" in f), None)
 
@@ -841,31 +889,30 @@ class TestSyncCodeLMI(TestSyncCodeBase):
         self.assertEqual(body.get("message", ""), "Hello from LMI function")
 
         # Modify function code using shutil.rmtree and shutil.copytree (before/after pattern)
-        shutil.rmtree(self.test_data_path.joinpath(self.folder, "before", "lmi_function"))
+        shutil.rmtree(self.project_path.joinpath("before", "lmi_function"))
         shutil.copytree(
-            self.test_data_path.joinpath(self.folder, "after", "lmi_function"),
-            self.test_data_path.joinpath(self.folder, "before", "lmi_function"),
+            self.project_path.joinpath("after", "lmi_function"),
+            self.project_path.joinpath("before", "lmi_function"),
         )
 
         # Run sam sync --code
         sync_command_list = self.get_sync_command_list(
-            template_file=TestSyncCodeBase.template_path,
+            template_file=template_path,
             code=True,
             watch=False,
             resource_list=["AWS::Serverless::Function"],
             dependency_layer=self.dependency_layer,
-            stack_name=TestSyncCodeBase.stack_name,
+            stack_name=stack_name,
             image_repository=self.ecr_repo_name,
             s3_prefix=self.s3_prefix,
             kms_key_id=self.kms_key,
             tags="integ=true clarity=yes foo_bar=baz",
             debug=True,
         )
-        sync_process_execute = run_command_with_input(sync_command_list, "y\n".encode(), cwd=self.test_data_path)
+        sync_process_execute = run_command_with_input(sync_command_list, "y\n".encode(), cwd=self.project_path)
         self.assertEqual(sync_process_execute.process.returncode, 0)
 
         # Verify updated function code
-        lambda_response_body = self._get_lambda_response(function_name)
-        body = json.loads(lambda_response_body)
+        body = self._wait_for_lambda_message(function_name, "Hello from LMI function - UPDATE 1")
         self.assertEqual(body["message"], "Hello from LMI function - UPDATE 1")
         self.assertEqual(body["version"], "v1")
