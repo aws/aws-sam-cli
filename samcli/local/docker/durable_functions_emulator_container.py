@@ -38,6 +38,12 @@ class DurableFunctionsEmulatorContainer:
     EMULATOR_PORT = 9014
 
     """
+    The emulator server runs as PID 1 and does not handle SIGTERM, so Docker waits the whole stop timeout before it
+    sends SIGKILL. Docker's default of 10 seconds was added to every durable invoke.
+    """
+    _STOP_TIMEOUT_SECONDS = 1
+
+    """
     The emulator and the durable Lambda containers talk to each other over this network by container
     name, so neither has to publish a port on anything but the loopback interface of the host.
     """
@@ -374,7 +380,7 @@ class DurableFunctionsEmulatorContainer:
                 if existing_container.status == "running":
                     LOG.info("Replacing durable functions emulator container started with an outdated configuration")
                 try:
-                    existing_container.stop()
+                    existing_container.stop(timeout=self._STOP_TIMEOUT_SECONDS)
                     existing_container.remove()
                 except Exception as e:
                     LOG.warning(f"Could not remove existing container: {e}")
@@ -394,7 +400,7 @@ class DurableFunctionsEmulatorContainer:
         if self.container:
             try:
                 self._capture_emulator_logs()
-                self.container.stop()
+                self.container.stop(timeout=self._STOP_TIMEOUT_SECONDS)
                 self.container.remove()
                 LOG.debug("Durable Functions Emulator container stopped and removed")
             except docker.errors.NotFound:

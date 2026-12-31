@@ -147,7 +147,8 @@ class TestDurableFunctionsEmulatorContainer(TestCase):
 
         container.stop()
 
-        self.mock_container.stop.assert_called_once()
+        # The emulator ignores SIGTERM, so a long timeout only delays the SIGKILL
+        self.mock_container.stop.assert_called_once_with(timeout=1)
         if should_remove:
             self.mock_container.remove.assert_called_once()
         else:
@@ -270,7 +271,7 @@ class TestDurableFunctionsEmulatorContainer(TestCase):
 
         self.assertFalse(container.start_or_attach())
 
-        existing.stop.assert_called_once()
+        existing.stop.assert_called_once_with(timeout=1)
         existing.remove.assert_called_once()
         container.start.assert_called_once()
 
