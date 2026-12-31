@@ -218,12 +218,20 @@ jobs:
       - name: Install Rust toolchain and cargo-lambda
         if: matrix.os == 'ubuntu-latest' && contains(env.TOOLS, 'rust')
         run: bash tests/install-rust.sh --uv
-      # Every Rust test builds a fresh copy of a project with the same dependencies. A build directory shared
-      # by the job's builds compiles each dependency once; the binaries still go to each project's target
-      # directory, where SAM CLI looks for them.
-      - name: Share Cargo build intermediates across the job
+      # Every Rust test builds its project from scratch with the same dependencies; sccache compiles them
+      # once per job. Its local disk cache only lives as long as the job.
+      - name: Compile Rust through sccache
         if: matrix.os == 'ubuntu-latest' && contains(env.TOOLS, 'rust')
-        run: echo "CARGO_BUILD_BUILD_DIR=$RUNNER_TEMP/cargo-build-dir" >> "$GITHUB_ENV"
+        env:
+          SCCACHE_VERSION: v0.23.0
+          SCCACHE_SHA256: 14a7dbbc66390341a5107c442d01e2c79b384d9730eaa5e480c7fbb75133fecb
+        run: |
+          archive="sccache-$SCCACHE_VERSION-x86_64-unknown-linux-musl"
+          curl --proto '=https' --tlsv1.2 --retry 5 -fsSL -o "$RUNNER_TEMP/sccache.tar.gz" \
+            "https://github.com/mozilla/sccache/releases/download/$SCCACHE_VERSION/$archive.tar.gz"
+          echo "$SCCACHE_SHA256  $RUNNER_TEMP/sccache.tar.gz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/sccache.tar.gz" -C "$RUNNER_TEMP"
+          echo "RUSTC_WRAPPER=$RUNNER_TEMP/$archive/sccache" >> "$GITHUB_ENV"
       - name: Warm up Gradle
         if: runner.os == 'Windows' && matrix.tests_config.name == 'integ-buildcmd-java'
         run: |
