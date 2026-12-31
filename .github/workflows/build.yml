@@ -227,6 +227,17 @@ jobs:
           echo "$SCCACHE_SHA256  $RUNNER_TEMP/sccache.tar.gz" | sha256sum --check
           tar -xzf "$RUNNER_TEMP/sccache.tar.gz" -C "$RUNNER_TEMP"
           echo "RUSTC_WRAPPER=$RUNNER_TEMP/$archive/sccache" >> "$GITHUB_ENV"
+      - name: "TEMPORARY: time Gradle cold start"
+        if: matrix.tests_config.name == 'integ-buildcmd-java'
+        run: |
+          cp -R tests/integration/testdata/buildcmd/Java/gradle/8 "$RUNNER_TEMP/gradle8"
+          cp -R tests/integration/testdata/buildcmd/Java/gradlew/8 "$RUNNER_TEMP/gradlew8"
+          which gradle; echo "JAVA_HOME=$JAVA_HOME"
+          time gradle --version
+          time gradle --version
+          (cd "$RUNNER_TEMP/gradle8" && time gradle build --info > "$RUNNER_TEMP/gradle-build.log" 2>&1; tail -30 "$RUNNER_TEMP/gradle-build.log")
+          (cd "$RUNNER_TEMP/gradle8" && time gradle build)
+          (cd "$RUNNER_TEMP/gradlew8" && time ./gradlew --version)
       - name: Init samdev
         run: make init
       - name: uv install setuptools in Python3.12
