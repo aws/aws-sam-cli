@@ -274,15 +274,14 @@ Typically, we run tests in one Python version locally and let CI cover the suppo
 
 #### Integration Test (Optional)
 
-`make integ-test` - To run integration test against global SAM CLI
-installation. It looks for a command named `sam` in your shell.
+To test an installed release, make sure `sam` is on your PATH. From the
+repository root, run `pytest tests/integration` with `SAM_CLI_DEV` unset.
 
-`SAM_CLI_DEV=1 make integ-test` - To run integration tests against
-development version of SAM CLI. This is useful if you are making changes
-to the CLI and want to verify that it works. It is a good practice to
-run integration tests before submitting a pull request.
+To test the development version, run `make integ-test`. This target sets
+`SAM_CLI_DEV=1`, so the tests use `samdev` on your PATH. It is a good
+practice to run integration tests before submitting a pull request.
 
-On Windows, the behaviour is slightly different. `./Make -IntegTest` runs integration tests **only** against **development** version of SAM CLI.
+On Windows, `./Make -IntegTest` also tests the development version of SAM CLI.
 
 `Make.ps1` script always sets environment to `dev` before running any command and resets `SAM_CLI_DEV` when done, even if a command fails.
 
