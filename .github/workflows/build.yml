@@ -187,7 +187,7 @@ jobs:
         if: contains(matrix.tests_config.tools, 'go')
         with:
           go-version: '1.19'
-      - uses: ruby/setup-ruby@95ef2b042f9d7a56d8268cba8559e2842e2ad01b # v1
+      - uses: ruby/setup-ruby@34b365e1e32b15356c6b9ac5c747c8bcfc9ffd5b # v1
         if: contains(matrix.tests_config.tools, 'ruby')
         with:
           ruby-version: "3.3"
