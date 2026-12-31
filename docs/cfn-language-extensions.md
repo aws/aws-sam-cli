@@ -76,7 +76,9 @@ Local processing of `AWS::LanguageExtensions` is opt-in per command. Three activ
 `Fn::ForEach` generates multiple resources, conditions, or outputs from a single template definition:
 
 ```yaml
-Transform: AWS::LanguageExtensions
+Transform:
+  - AWS::LanguageExtensions
+  - AWS::Serverless-2016-10-31
 
 Parameters:
   ServiceNames:
@@ -95,7 +97,7 @@ Resources:
           CodeUri: ./services/${Name}
 ```
 
-Running `sam build` expands this into `UsersFunction`, `OrdersFunction`, and `ProductsFunction`, each built from its respective source directory.
+Running `sam build --language-extensions` expands this into `UsersFunction`, `OrdersFunction`, and `ProductsFunction`, each built from its respective source directory.
 
 ### Dynamic artifact properties
 
