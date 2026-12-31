@@ -153,7 +153,7 @@ jobs:
             params: "-n 2 --reruns 3 -m 'not pr_skip' tests/integration/buildcmd/test_build_cmd_python.py"
             tools: ""
           - name: "integ-buildcmd-main"
-            params: "-n 2 --reruns 3 -m 'not pr_skip' tests/integration/buildcmd/test_build_cmd_dotnet.py tests/integration/buildcmd/test_build_cmd_provided.py tests/integration/buildcmd/test_build_cmd_rust.py tests/integration/buildcmd/test_build_cmd_node.py"
+            params: "-n 4 --reruns 3 -m 'not pr_skip' tests/integration/buildcmd/test_build_cmd_dotnet.py tests/integration/buildcmd/test_build_cmd_provided.py tests/integration/buildcmd/test_build_cmd_rust.py tests/integration/buildcmd/test_build_cmd_node.py"
             tools: "node dotnet rust"
           - name: "integ-buildcmd-java"
             params: "-n 3 --reruns 5 tests/integration/buildcmd/test_build_cmd_java.py"
