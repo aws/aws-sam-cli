@@ -20,7 +20,8 @@ from tests.testing_utils import (
 )
 
 
-@pytest.mark.xdist_group(name="durable")
+# Runs SAM CLI in its own working directory, so it gets an execution store of its own
+@pytest.mark.xdist_group(name="durable-start-lambda")
 class TestStartLambdaDurable(DurableIntegBase, StartLambdaIntegBaseClass):
     collect_start_lambda_process_output = True
 

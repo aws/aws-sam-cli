@@ -38,6 +38,14 @@ class DurableFunctionsEmulatorContainer:
     EMULATOR_PORT = 9014
 
     """
+    The emulator server shuts down on SIGINT (Ctrl+C) but ignores SIGTERM, Docker's default stop signal. With SIGTERM,
+    every stop waited Docker's whole 10-second timeout and then killed the emulator. With SIGINT it exits in under a
+    second. The timeout only matters if the emulator does not exit, e.g. for a container created without the signal.
+    """
+    _STOP_SIGNAL = "SIGINT"
+    _STOP_TIMEOUT_SECONDS = 3
+
+    """
     The emulator and the durable Lambda containers talk to each other over this network by container
     name, so neither has to publish a port on anything but the loopback interface of the host.
     """
@@ -334,6 +342,7 @@ class DurableFunctionsEmulatorContainer:
             environment=self._get_emulator_environment(),
             working_dir="/tmp/.durable-executions-local",
             extra_hosts={"host.docker.internal": "host-gateway"},
+            stop_signal=self._STOP_SIGNAL,
         )
 
         # Start the container
@@ -374,7 +383,7 @@ class DurableFunctionsEmulatorContainer:
                 if existing_container.status == "running":
                     LOG.info("Replacing durable functions emulator container started with an outdated configuration")
                 try:
-                    existing_container.stop()
+                    existing_container.stop(timeout=self._STOP_TIMEOUT_SECONDS)
                     existing_container.remove()
                 except Exception as e:
                     LOG.warning(f"Could not remove existing container: {e}")
@@ -394,7 +403,7 @@ class DurableFunctionsEmulatorContainer:
         if self.container:
             try:
                 self._capture_emulator_logs()
-                self.container.stop()
+                self.container.stop(timeout=self._STOP_TIMEOUT_SECONDS)
                 self.container.remove()
                 LOG.debug("Durable Functions Emulator container stopped and removed")
             except docker.errors.NotFound:

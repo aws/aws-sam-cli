@@ -192,7 +192,10 @@ class TestRestApiSyncFlow(TestCase):
         sync_flow._api_client.get_stage.assert_has_calls(
             [call(restApiId="PhysicalApi1", stageName="Stage"), call(restApiId="PhysicalApi1", stageName="beta")]
         )
-        sync_flow._api_client.update_stage.assert_has_calls(
+        # call_args_list, not assert_has_calls: with debug logging on, logging the responses adds
+        # __str__ calls on the returned mocks between the calls
+        self.assertEqual(
+            sync_flow._api_client.update_stage.call_args_list,
             [
                 call(
                     restApiId="PhysicalApi1",
@@ -204,7 +207,7 @@ class TestRestApiSyncFlow(TestCase):
                     stageName="beta",
                     patchOperations=[{"op": "replace", "path": "/deploymentId", "value": deployment_id}],
                 ),
-            ]
+            ],
         )
         sync_flow._api_client.flush_stage_cache.assert_has_calls(
             [call(restApiId="PhysicalApi1", stageName="Stage"), call(restApiId="PhysicalApi1", stageName="beta")]
@@ -233,8 +236,9 @@ class TestRestApiSyncFlow(TestCase):
         prev_dep_ids = ["abc", "def"]
         sync_flow._delete_deployments(prev_dep_ids)
 
-        sync_flow._api_client.delete_deployment.assert_has_calls(
-            [call(restApiId="PhysicalApi1", deploymentId="abc"), call(restApiId="PhysicalApi1", deploymentId="def")]
+        self.assertEqual(
+            sync_flow._api_client.delete_deployment.call_args_list,
+            [call(restApiId="PhysicalApi1", deploymentId="abc"), call(restApiId="PhysicalApi1", deploymentId="def")],
         )
 
     @patch("samcli.lib.sync.sync_flow.Session")

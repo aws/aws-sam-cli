@@ -52,8 +52,8 @@ echo "Building OpenSSL"
 curl -L "https://github.com/openssl/openssl/releases/download/openssl-${openssl_version}/openssl-${openssl_version}.tar.gz" --output openssl.tar.gz
 tar xzf openssl.tar.gz
 cd openssl-${openssl_version}
-# install_sw installs OpenSSL without manual pages
-./config --prefix=/opt/openssl && make -j8 && make -j8 install_sw
+# install_sw installs OpenSSL without manual pages, so skip building them and the test programs
+./config --prefix=/opt/openssl no-tests no-docs && make -j8 && make -j8 install_sw
 ln -sf /opt/openssl/lib64 /opt/openssl/lib
 cd ../../
 

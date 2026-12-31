@@ -1,3 +1,4 @@
 source "https://rubygems.org"
 
-gem "aws-record", "~> 2"
+# Small gem with a transitive dependency: the root Gemfile tests check that aws-eventstream gets installed
+gem "aws-sigv4", "~> 1"

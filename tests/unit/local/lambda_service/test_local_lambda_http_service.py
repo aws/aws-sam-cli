@@ -5,6 +5,7 @@ from unittest import TestCase
 from unittest.mock import ANY, Mock, call, patch
 from urllib.parse import quote
 
+from flask import Request
 from parameterized import parameterized
 
 from samcli.commands.local.lib.exceptions import UnsupportedInlineCodeError
@@ -692,7 +693,7 @@ class TestValidateInvokeRequestHandling(TestCase):
         for key, value in overrides.items():
             setattr(request_mock, key, value)
 
-    @patch("samcli.local.lambda_service.local_lambda_http_service.request")
+    @patch("samcli.local.lambda_service.local_lambda_http_service.request", spec=Request)
     @patch("samcli.local.lambda_service.local_lambda_http_service.LambdaErrorResponses")
     def test_invoke_request_with_non_json_data(self, lambda_error_responses_mock, request_mock):
         self._setup_request_mock(request_mock, get_data=Mock(return_value=b"notat:asdfasdf"))
@@ -707,7 +708,7 @@ class TestValidateInvokeRequestHandling(TestCase):
 
         lambda_error_responses_mock.invalid_request_content.assert_called_once_with(expected_called_with)
 
-    @patch("samcli.local.lambda_service.local_lambda_http_service.request")
+    @patch("samcli.local.lambda_service.local_lambda_http_service.request", spec=Request)
     @patch("samcli.local.lambda_service.local_lambda_http_service.LambdaErrorResponses")
     def test_invoke_request_with_query_strings(self, lambda_error_responses_mock, request_mock):
         self._setup_request_mock(request_mock, args={"key": "value"})
@@ -722,7 +723,7 @@ class TestValidateInvokeRequestHandling(TestCase):
             "Query Parameters are not supported"
         )
 
-    @patch("samcli.local.lambda_service.local_lambda_http_service.request")
+    @patch("samcli.local.lambda_service.local_lambda_http_service.request", spec=Request)
     @patch("samcli.local.lambda_service.local_lambda_http_service.LambdaErrorResponses")
     def test_invoke_request_log_type_not_None(self, lambda_error_responses_mock, request_mock):
         self._setup_request_mock(request_mock, headers={"X-Amz-Log-Type": "Tail"})
@@ -737,7 +738,7 @@ class TestValidateInvokeRequestHandling(TestCase):
             "log-type: Tail is not supported. None is only supported."
         )
 
-    @patch("samcli.local.lambda_service.local_lambda_http_service.request")
+    @patch("samcli.local.lambda_service.local_lambda_http_service.request", spec=Request)
     def test_invoke_request_with_no_data(self, request_mock):
         self._setup_request_mock(request_mock)  # Uses all defaults
 
@@ -745,7 +746,7 @@ class TestValidateInvokeRequestHandling(TestCase):
 
         self.assertIsNone(response)
 
-    @patch("samcli.local.lambda_service.local_lambda_http_service.request")
+    @patch("samcli.local.lambda_service.local_lambda_http_service.request", spec=Request)
     def test_non_invoke_endpoint_not_validated(self, request_mock):
         self._setup_request_mock(request_mock, endpoint="/some/other/endpoint")
 
@@ -912,7 +913,7 @@ class TestDurableExecutionHandlers(TestCase):
             ("true", True),
         ]
     )
-    @patch("samcli.local.lambda_service.local_lambda_http_service.request")
+    @patch("samcli.local.lambda_service.local_lambda_http_service.request", spec=Request)
     @patch("samcli.local.lambda_service.local_lambda_http_service.DurableContext")
     @patch("samcli.local.lambda_service.local_lambda_http_service.LocalLambdaHttpService.service_response")
     def test_get_durable_execution_history_handler_with_include_execution_data(
@@ -944,9 +945,12 @@ class TestDurableExecutionHandlers(TestCase):
         )
         request_mock.args.get.assert_called_once_with("IncludeExecutionData", "false")
 
+    @patch("samcli.local.lambda_service.local_lambda_http_service.request", spec=Request)
     @patch("samcli.local.lambda_service.local_lambda_http_service.DurableContext")
     @patch("samcli.local.lambda_service.local_lambda_http_service.LambdaErrorResponses")
-    def test_get_durable_execution_history_handler_not_found(self, error_responses_mock, context_class_mock):
+    def test_get_durable_execution_history_handler_not_found(
+        self, error_responses_mock, context_class_mock, request_mock
+    ):
         # Setup mocks
         context_mock = Mock()
         client_mock = Mock()
@@ -954,6 +958,7 @@ class TestDurableExecutionHandlers(TestCase):
         context_mock.client = client_mock
         client_mock.get_durable_execution_history.side_effect = DurableExecutionNotFound("Not found")
         error_responses_mock.durable_execution_not_found.return_value = "not found response"
+        request_mock.args.get.return_value = "false"
 
         lambda_runner_mock = Mock()
         service = LocalLambdaHttpService(lambda_runner=lambda_runner_mock, port=3000, host="localhost")
