@@ -14,10 +14,14 @@ from samtranslator.translator.translator import Translator
 
 from samcli.commands.validate.lib.exceptions import InvalidSamDocumentException
 from samcli.lib.cfn_language_extensions.sam_integration import expand_language_extensions
-from samcli.lib.cfn_language_extensions.utils import is_foreach_key
+from samcli.lib.cfn_language_extensions.utils import is_foreach_key, iter_regular_resources
 from samcli.lib.intrinsic_resolver.intrinsics_symbol_table import IntrinsicsSymbolTable
 from samcli.lib.utils.packagetype import IMAGE, ZIP
-from samcli.lib.utils.resources import AWS_SERVERLESS_FUNCTION, AWS_SERVERLESS_WEBFUNCTION
+from samcli.lib.utils.resources import (
+    AWS_SERVERLESS_FUNCTION,
+    AWS_SERVERLESS_WEBFUNCTION,
+    ensure_web_function_properties,
+)
 from samcli.yamlhelper import yaml_dump
 
 LOG = logging.getLogger(__name__)
@@ -135,25 +139,22 @@ class SamTemplateValidator:
         SAM Translator (the translator does not support local paths)
         """
 
-        all_resources = self.sam_template.get("Resources", {})
+        resources = [resource for _, resource in iter_regular_resources(self.sam_template)]
         global_settings = self.sam_template.get("Globals", {})
+
+        # Attach WebFunction properties before the global package-type check and CodeUri replacement.
+        for resource in resources:
+            ensure_web_function_properties(resource)
 
         for resource_type, properties in global_settings.items():
             if resource_type == "Function":
                 if all(
-                    [
-                        _properties.get("Properties", {}).get("PackageType", ZIP) == ZIP
-                        for resource_key, _properties in all_resources.items()
-                        if not is_foreach_key(resource_key) and isinstance(_properties, dict)
-                    ]
+                    [resource.get("Properties", {}).get("PackageType", ZIP) == ZIP for resource in resources]
                     + [_properties.get("PackageType", ZIP) == ZIP for _, _properties in global_settings.items()]
                 ):
                     SamTemplateValidator._update_to_s3_uri("CodeUri", properties)
 
-        for resource_key, resource in all_resources.items():
-            if is_foreach_key(resource_key) or not isinstance(resource, dict):
-                continue
-
+        for resource in resources:
             resource_type = resource.get("Type")
             resource_dict = resource.get("Properties", {})
 

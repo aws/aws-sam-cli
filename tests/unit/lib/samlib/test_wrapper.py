@@ -188,6 +188,13 @@ class TestProcessLanguageExtensions(TestCase):
 class TestRunPluginsWithLanguageExtensions(TestCase):
     """Tests for run_plugins method — Phase 2 only (no language extensions processing)."""
 
+    @parameterized.expand([("null", None), ("list", ["WebFunction"])])
+    def test_invalid_resources_still_produces_template_error(self, _name, resources):
+        wrapper = SamTranslatorWrapper({"Resources": resources})
+
+        with self.assertRaisesRegex(InvalidSamDocumentException, "'Resources' section is required"):
+            wrapper.run_plugins()
+
     @patch("samcli.lib.samlib.wrapper._SamParserReimplemented")
     def test_run_plugins_does_not_call_language_extensions(self, mock_parser_class):
         """Test that run_plugins no longer calls _process_language_extensions (Phase 2 only)."""
