@@ -60,7 +60,8 @@ curl -LO https://www.openssl.org/source/openssl-"${openssl_version}".tar.gz
 tar -xzf openssl-"${openssl_version}".tar.gz
 cd openssl-"$openssl_version"
 # Openssl configure https://wiki.openssl.org/index.php/Compilation_and_Installation
-./Configure --prefix=/usr/local --openssldir=/usr/local/openssl no-ssl3 no-ssl3-method no-zlib ${openssl_config_arch} enable-ec_nistp_64_gcc_128
+# no-tests and no-docs skip the test programs and man pages, which install_sw does not install
+./Configure --prefix=/usr/local --openssldir=/usr/local/openssl no-ssl3 no-ssl3-method no-zlib no-tests no-docs ${openssl_config_arch} enable-ec_nistp_64_gcc_128
 
 make -j8
 # install_sw installs OpenSSL without manual pages
