@@ -80,7 +80,7 @@ dev = [
     "types-pywin32==312.0.0.20261224",
     "types-PyYAML==6.0.12.20261226",
     "types-chevron==0.14.2.20261220",
-    "types-psutil==7.2.2.20260906",
+    "types-psutil==7.2.2.20261223",
     "types-setuptools==84.2.0.20261204",
     "types-Pygments==2.21.0.20261216",
     "types-colorama==0.4.15.20261216",
