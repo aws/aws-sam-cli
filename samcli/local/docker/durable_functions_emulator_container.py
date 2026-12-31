@@ -38,10 +38,12 @@ class DurableFunctionsEmulatorContainer:
     EMULATOR_PORT = 9014
 
     """
-    The emulator server runs as PID 1 and does not handle SIGTERM, so Docker waits the whole stop timeout before it
-    sends SIGKILL. Docker's default of 10 seconds was added to every durable invoke.
+    The emulator server shuts down on SIGINT (Ctrl+C) but ignores SIGTERM, Docker's default stop signal. With SIGTERM,
+    every stop waited Docker's whole 10-second timeout and then killed the emulator. With SIGINT it exits in under a
+    second. The timeout only matters if the emulator does not exit, e.g. for a container created without the signal.
     """
-    _STOP_TIMEOUT_SECONDS = 1
+    _STOP_SIGNAL = "SIGINT"
+    _STOP_TIMEOUT_SECONDS = 3
 
     """
     The emulator and the durable Lambda containers talk to each other over this network by container
@@ -340,6 +342,7 @@ class DurableFunctionsEmulatorContainer:
             environment=self._get_emulator_environment(),
             working_dir="/tmp/.durable-executions-local",
             extra_hosts={"host.docker.internal": "host-gateway"},
+            stop_signal=self._STOP_SIGNAL,
         )
 
         # Start the container

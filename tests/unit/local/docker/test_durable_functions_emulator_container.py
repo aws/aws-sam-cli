@@ -147,8 +147,7 @@ class TestDurableFunctionsEmulatorContainer(TestCase):
 
         container.stop()
 
-        # The emulator ignores SIGTERM, so a long timeout only delays the SIGKILL
-        self.mock_container.stop.assert_called_once_with(timeout=1)
+        self.mock_container.stop.assert_called_once_with(timeout=3)
         if should_remove:
             self.mock_container.remove.assert_called_once()
         else:
@@ -271,7 +270,7 @@ class TestDurableFunctionsEmulatorContainer(TestCase):
 
         self.assertFalse(container.start_or_attach())
 
-        existing.stop.assert_called_once_with(timeout=1)
+        existing.stop.assert_called_once_with(timeout=3)
         existing.remove.assert_called_once()
         container.start.assert_called_once()
 
@@ -509,6 +508,9 @@ class TestDurableFunctionsEmulatorContainer(TestCase):
 
             # Verify networking
             self.assertEqual(call_args.kwargs["extra_hosts"], {"host.docker.internal": "host-gateway"})
+
+            # The emulator shuts down on SIGINT, not on Docker's default SIGTERM
+            self.assertEqual(call_args.kwargs["stop_signal"], "SIGINT")
 
             # Verify directory creation
             mock_makedirs.assert_called_once_with(expected_data_dir, exist_ok=True)
