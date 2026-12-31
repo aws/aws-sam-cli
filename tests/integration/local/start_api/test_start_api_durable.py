@@ -5,9 +5,10 @@ import requests
 from pathlib import Path
 
 from tests.integration.local.start_api.start_api_integ_base import StartApiIntegBaseClass
-from tests.integration.durable_integ_base import DurableIntegBase
+from tests.integration.durable_integ_base import DURABLE_CWD_XDIST_GROUP, DurableIntegBase
 
 
+@pytest.mark.xdist_group(name=DURABLE_CWD_XDIST_GROUP)
 class TestStartApiDurable(DurableIntegBase, StartApiIntegBaseClass):
     template_path = "/testdata/durable/template.yaml"
 

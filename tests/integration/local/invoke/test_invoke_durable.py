@@ -4,12 +4,13 @@ from pathlib import Path
 import pytest
 from parameterized import parameterized
 
-from tests.integration.durable_integ_base import DurableIntegBase
+from tests.integration.durable_integ_base import DURABLE_CWD_XDIST_GROUP, DurableIntegBase
 from tests.integration.local.invoke.invoke_integ_base import InvokeIntegBase
 from tests.integration.durable_function_examples import DurableFunctionExamples
 
 
 # Assertions are inherited from DurableIntegBase, invoke set up gets inherited from InvokeIntegBase
+@pytest.mark.xdist_group(name=DURABLE_CWD_XDIST_GROUP)
 class TestInvokeDurable(DurableIntegBase, InvokeIntegBase):
     template = Path("template.yaml")
     template_subdir = "durable"

@@ -24,6 +24,10 @@ CALLBACK_ID_TIMEOUT = 120
 # Default port of the durable functions emulator; xdist worker N uses this port + N
 DURABLE_EMULATOR_PORT = 9014
 
+# xdist group of the durable tests that run SAM CLI in the pytest working directory, where they share the
+# emulator's execution store
+DURABLE_CWD_XDIST_GROUP = "durable-pytest-cwd"
+
 
 class DurableIntegBase(TestCase):
     """Base class for durable function integration tests."""
@@ -46,9 +50,10 @@ class DurableIntegBase(TestCase):
     def isolate_xdist_worker() -> str:
         """Give this pytest-xdist worker its own emulator container and port, and return the worker id.
 
-        SAM CLI processes started by the tests inherit these variables, so the durable test classes can run
-        on several workers at once. Run them with --dist loadscope: the tests of one class share the
-        emulator's execution store in the class's working directory. Without xdist the defaults (one
+        SAM CLI processes started by the tests inherit these variables, so the durable tests can run on several
+        workers at once. The emulator keeps its execution store in the working directory of the SAM CLI
+        process, so tests that run SAM CLI in the same directory must share a worker: run them with
+        --dist loadgroup and the xdist_group markers on the test classes. Without xdist the defaults (one
         emulator on port 9014) are kept.
         """
         worker = os.environ.get("PYTEST_XDIST_WORKER", "")

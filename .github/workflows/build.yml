@@ -280,8 +280,9 @@ jobs:
           rm images.tar.gz
           echo "SAM_SKIP_PULL_IMAGE=1" >> "$GITHUB_ENV"
       - name: Run integration tests for durable-functions
-        # One worker per test class; each worker gets its own emulator (see DurableIntegBase.isolate_xdist_worker)
-        run: pytest -vv -n 3 --dist loadscope --reruns 3 tests/integration/local/invoke/test_invoke_durable.py tests/integration/local/start_api/test_start_api_durable.py tests/integration/local/start_lambda/test_start_lambda_durable.py
+        # Each worker gets its own emulator; the xdist groups keep tests that share an execution store on one
+        # worker (see DurableIntegBase.isolate_xdist_worker)
+        run: pytest -vv -n 2 --dist loadgroup --reruns 3 tests/integration/local/invoke/test_invoke_durable.py tests/integration/local/start_api/test_start_api_durable.py tests/integration/local/start_lambda/test_start_lambda_durable.py
 
   smoke-and-functional-tests:
     name: ${{ matrix.tests_config.name }} / ${{ matrix.tests_config.os }} / ${{ matrix.python }}
