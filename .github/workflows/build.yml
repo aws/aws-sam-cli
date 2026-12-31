@@ -153,8 +153,12 @@ jobs:
             params: "-n 2 --reruns 3 -m 'not pr_skip' tests/integration/buildcmd/test_build_cmd_python.py"
             tools: ""
           - name: "integ-buildcmd-main"
-            params: "-n 4 --reruns 3 -m 'not pr_skip' tests/integration/buildcmd/test_build_cmd_dotnet.py tests/integration/buildcmd/test_build_cmd_provided.py tests/integration/buildcmd/test_build_cmd_rust.py tests/integration/buildcmd/test_build_cmd_node.py"
-            tools: "node dotnet rust"
+            params: "-n 2 --reruns 3 -m 'not pr_skip' tests/integration/buildcmd/test_build_cmd_dotnet.py tests/integration/buildcmd/test_build_cmd_provided.py tests/integration/buildcmd/test_build_cmd_node.py"
+            tools: "node dotnet"
+          # The Rust tests took about 80% of the main lane. They are skipped on Windows.
+          - name: "integ-buildcmd-rust"
+            params: "-n 4 --reruns 3 -m 'not pr_skip' tests/integration/buildcmd/test_build_cmd_rust.py"
+            tools: "rust"
           - name: "integ-buildcmd-java"
             params: "-n 3 --reruns 5 tests/integration/buildcmd/test_build_cmd_java.py"
             tools: "java"
@@ -174,6 +178,10 @@ jobs:
           #- "sync"
           #- "traces"
           #- "validate"
+        exclude:
+          - os: windows-latest
+            tests_config:
+              name: "integ-buildcmd-rust"
     steps:
       - uses: actions/checkout@v7
       - name: Set TEMP to D:/Temp
