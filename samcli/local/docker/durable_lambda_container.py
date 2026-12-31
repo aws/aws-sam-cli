@@ -118,11 +118,25 @@ class DurableLambdaContainer(LambdaContainer):
         start_timer=None,
         durable_execution_name=None,
         invocation_type="RequestResponse",
+        tenant_id=None,
+        handler_invocation=False,
     ):
         """
         Override to handle durable execution flow.
         Returns headers dict with execution ARN for durable functions.
+
+        With handler_invocation, the emulator drives an execution it owns: the handler runs once with the
+        event and writes its output to stdout. No execution starts and no headers are returned.
         """
+        if handler_invocation:
+            LOG.debug("Running one handler invocation of %s for the durable functions emulator", full_path)
+            self.start()
+            try:
+                super().wait_for_result(full_path, event, stdout, stderr, start_timer=start_timer, tenant_id=tenant_id)
+            finally:
+                self._cleanup_if_needed()
+            return None
+
         self.emulator_container.start_or_attach()
         self.start()
 

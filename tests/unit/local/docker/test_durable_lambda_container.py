@@ -627,3 +627,41 @@ class TestDurableLambdaContainer(TestCase):
         else:
             mock_stdout.write_str.assert_not_called()
             mock_stdout.flush.assert_not_called()
+
+    @parameterized.expand([("cold", False, True), ("warm", True, False)])
+    @patch("samcli.local.docker.durable_lambda_container.DurableLambdaContainer._delete")
+    @patch("samcli.local.docker.durable_lambda_container.DurableLambdaContainer._stop")
+    @patch("samcli.local.docker.durable_lambda_container.LambdaContainer.wait_for_result")
+    def test_handler_invocation_runs_the_handler_once(
+        self, name, is_warm_runtime, should_cleanup, mock_parent_wait, mock_stop, mock_delete
+    ):
+        emulator = Mock()
+        container = self._create_container(mock_emulator=emulator, is_warm_runtime=is_warm_runtime)
+        container.start = Mock()
+        start_timer = Mock()
+
+        headers = container.wait_for_result(
+            "ChildDurable",
+            '{"DurableExecutionArn": "arn"}',
+            "stdout",
+            "stderr",
+            start_timer=start_timer,
+            tenant_id="tenant",
+            handler_invocation=True,
+        )
+
+        self.assertIsNone(headers)
+        container.start.assert_called_once()
+        mock_parent_wait.assert_called_once_with(
+            "ChildDurable",
+            '{"DurableExecutionArn": "arn"}',
+            "stdout",
+            "stderr",
+            start_timer=start_timer,
+            tenant_id="tenant",
+        )
+        # The emulator is the caller: no execution starts and the emulator is not started or attached to
+        emulator.start_or_attach.assert_not_called()
+        emulator.start_durable_execution.assert_not_called()
+        self.assertEqual(mock_stop.called, should_cleanup)
+        self.assertEqual(mock_delete.called, should_cleanup)

@@ -124,6 +124,11 @@ class TestLambdaOutputParser(TestCase):
                 '"hasextrakey": "value"}',
                 False,
             ),
+            param(
+                # Python runtimes add the request ID to an unhandled error
+                '{"errorMessage": "m", "errorType": "ValueError", "requestId": "r", "stackTrace": ["  File x"]}',
+                True,
+            ),
             param("notat:asdfasdf", False),
             param("errorMessage and stackTrace and errorType are in the string", False),
         ]

@@ -1,4 +1,5 @@
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -206,3 +207,42 @@ class TestInvokeDurable(DurableIntegBase, InvokeIntegBase):
 
         full_output = "".join(output_lines)
         self.assertIn("Status:   SUCCEEDED", full_output)
+
+
+@pytest.mark.xdist_group(name="durable")
+class TestInvokeDurableChainedInvoke(DurableIntegBase, InvokeIntegBase):
+    template = Path("template.yaml")
+    template_subdir = "durable_chained_invoke"
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.build_durable_functions()
+
+    def _invoke(self, function_name, event_file=None):
+        event_path = str(self.test_data_path / self.template_subdir / "events" / event_file) if event_file else None
+        command_list = self.get_invoke_command_list(function_name, event_path=event_path, no_event=not event_file)
+        stdout, _, return_code = self.run_command_with_logging(command_list, f"invoke_chained_{function_name}")
+        self.assertEqual(return_code, 0)
+        return stdout
+
+    def _result(self, stdout):
+        match = re.search(r"^Result:\s+(.+)$", stdout, re.MULTILINE)
+        self.assertIsNotNone(match, f"Expected a result in output: {stdout}")
+        return json.loads(match.group(1)) if match else None
+
+    @pytest.mark.tier1_extra
+    def test_chained_invokes_of_durable_and_regular_functions(self):
+        stdout = self._invoke("Parent", "parent.json")
+        self.assertIn("Status:   SUCCEEDED", stdout)
+        self.assertEqual(self._result(stdout), {"n": 4, "durable": {"squared": 16}, "plain": {"plus_one": 5}})
+
+    def test_raising_target_fails_the_caller(self):
+        stdout = self._invoke("Caller", "caller_raise.json")
+        self.assertIn("Status:   FAILED", stdout)
+        self.assertIn("InvokeError: refusing n=4", stdout)
+
+    def test_target_named_by_arn(self):
+        stdout = self._invoke("Caller")
+        self.assertIn("Status:   SUCCEEDED", stdout)
+        self.assertEqual(self._result(stdout), {"plus_one": 5})

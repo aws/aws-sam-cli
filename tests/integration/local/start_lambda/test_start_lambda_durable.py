@@ -1,6 +1,8 @@
 """Integration tests for sam local start-lambda with durable functions."""
 
 import json
+import logging
+import os
 import shutil
 import time
 import json
@@ -9,8 +11,11 @@ import boto3
 from pathlib import Path
 from botocore import UNSIGNED
 from botocore.config import Config
+from docker.errors import APIError, NotFound
 from parameterized import parameterized
 
+from samcli.commands.local.cli_common.invoke_context import ContainersInitializationMode
+from samcli.local.docker.durable_functions_emulator_container import DurableFunctionsEmulatorContainer
 from tests.integration.local.start_lambda.start_lambda_api_integ_base import StartLambdaIntegBaseClass
 from tests.integration.durable_integ_base import DurableIntegBase
 from tests.integration.durable_function_examples import DurableFunctionExamples
@@ -18,6 +23,8 @@ from tests.integration.durable_function_examples import DurableFunctionExamples
 from tests.testing_utils import (
     get_sam_command,
 )
+
+LOG = logging.getLogger(__name__)
 
 
 @pytest.mark.xdist_group(name="durable")
@@ -351,3 +358,50 @@ class TestStartLambdaDurable(DurableIntegBase, StartLambdaIntegBaseClass):
             DurableExecutionArn=execution_arn, IncludeExecutionData=True
         )
         self.assert_execution_history(history_response, DurableFunctionExamples.WAIT_FOR_CALLBACK)
+
+
+@pytest.mark.xdist_group(name="durable")
+class TestStartLambdaDurableChainedInvoke(DurableIntegBase, StartLambdaIntegBaseClass):
+    @classmethod
+    def setUpClass(cls):
+        cls.test_data_path = Path(cls.integration_dir, "testdata")
+        cls.template_path = str(Path(cls.test_data_path, "durable_chained_invoke", "template.yaml"))
+        cls.build_durable_functions()
+        cls.template_path = "/" + str(cls.built_template_path.relative_to(cls.integration_dir))
+        super().setUpClass()
+
+    @classmethod
+    def tearDownClass(cls):
+        # The killed start-lambda process leaves its emulator running with a mount of the build directory that
+        # DurableIntegBase deletes, and the next class with this template would reuse it
+        emulator = DurableFunctionsEmulatorContainer
+        name = os.environ.get(emulator.ENV_CONTAINER_NAME, emulator._CONTAINER_NAME)
+        try:
+            cls.docker_client.containers.get(name).remove(force=True)
+        except NotFound:
+            pass
+        except APIError as ex:
+            LOG.error("Failed to remove the durable functions emulator container %s", name, exc_info=ex)
+        super().tearDownClass()
+
+    def test_chained_invokes_of_durable_and_regular_functions(self):
+        lambda_client = boto3.client(
+            "lambda",
+            endpoint_url=f"http://127.0.0.1:{self.port}",
+            region_name="us-east-1",
+            use_ssl=False,
+            verify=False,
+            config=Config(signature_version=UNSIGNED, read_timeout=120, retries={"max_attempts": 0}),
+        )
+
+        response = lambda_client.invoke(FunctionName="Parent", Payload=json.dumps({"n": 4}))
+
+        self.assertEqual(response["StatusCode"], 200)
+        self.assertEqual(
+            json.loads(response["Payload"].read()), {"n": 4, "durable": {"squared": 16}, "plain": {"plus_one": 5}}
+        )
+
+
+@pytest.mark.xdist_group(name="durable")
+class TestStartLambdaDurableChainedInvokeWarmContainers(TestStartLambdaDurableChainedInvoke):
+    container_mode = ContainersInitializationMode.EAGER.value

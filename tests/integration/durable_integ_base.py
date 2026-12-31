@@ -42,7 +42,7 @@ class DurableIntegBase(TestCase):
     @classmethod
     def build_durable_functions(cls):
         """Run sam build for durable functions."""
-        cls.build_dir = Path(cls.test_data_path, "durable", ".aws-sam", "build")
+        cls.build_dir = Path(cls.template_path).parent / ".aws-sam" / "build"
         cls.built_template_path = cls.build_dir / "template.yaml"
 
         build_command = get_build_command_list(template_path=cls.template_path, build_dir=cls.build_dir)
