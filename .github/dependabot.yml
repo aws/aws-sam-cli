@@ -113,6 +113,10 @@ updates:
       # Ignored intentionally since watchdog v5+ breaks sync watch
       # file change detection; pinned to 4.0.2
       - dependency-name: "watchdog"
+      # aws-sam-translator requires pydantic ~=2.13.3. Remove this entry
+      # when it allows a newer version
+      - dependency-name: "pydantic"
+        versions: [">=2.14"]
       # The dependencies are intentionally pinned to certain
       # version ranges for specific Python versions
       - dependency-name: "flake8"
