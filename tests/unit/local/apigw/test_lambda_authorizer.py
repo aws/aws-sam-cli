@@ -516,6 +516,111 @@ class TestLambdaAuthorizer(TestCase):
         self.assertEqual(result, expected_result)
 
 
+    @parameterized.expand(
+        [
+            (
+                "explicit deny overrides allow regardless of statement order",
+                [
+                    {
+                        "Effect": "Allow",
+                        "Action": "execute-api:Invoke",
+                        "Resource": "arn:aws:execute-api:us-east-1:123456789012:1234567890/prod/*",
+                    },
+                    {
+                        "Effect": "Deny",
+                        "Action": "execute-api:Invoke",
+                        "Resource": "arn:aws:execute-api:us-east-1:123456789012:1234567890/prod/GET/admin",
+                    },
+                ],
+                "arn:aws:execute-api:us-east-1:123456789012:1234567890/prod/GET/admin",
+                False,
+            ),
+            (
+                "deny first still overrides allow",
+                [
+                    {
+                        "Effect": "Deny",
+                        "Action": "execute-api:Invoke",
+                        "Resource": "arn:aws:execute-api:us-east-1:123456789012:1234567890/prod/GET/admin",
+                    },
+                    {
+                        "Effect": "Allow",
+                        "Action": "execute-api:Invoke",
+                        "Resource": "arn:aws:execute-api:us-east-1:123456789012:1234567890/prod/*",
+                    },
+                ],
+                "arn:aws:execute-api:us-east-1:123456789012:1234567890/prod/GET/admin",
+                False,
+            ),
+            (
+                "allow still applies outside the deny resource",
+                [
+                    {
+                        "Effect": "Allow",
+                        "Action": "execute-api:Invoke",
+                        "Resource": "arn:aws:execute-api:us-east-1:123456789012:1234567890/prod/*",
+                    },
+                    {
+                        "Effect": "Deny",
+                        "Action": "execute-api:Invoke",
+                        "Resource": "arn:aws:execute-api:us-east-1:123456789012:1234567890/prod/GET/admin",
+                    },
+                ],
+                "arn:aws:execute-api:us-east-1:123456789012:1234567890/prod/GET/public",
+                True,
+            ),
+            (
+                "service wildcard action allows",
+                [
+                    {
+                        "Effect": "Allow",
+                        "Action": "execute-api:*",
+                        "Resource": "arn:aws:execute-api:us-east-1:123456789012:1234567890/prod/GET/hello",
+                    }
+                ],
+                "arn:aws:execute-api:us-east-1:123456789012:1234567890/prod/GET/hello",
+                True,
+            ),
+            (
+                "star action allows",
+                [
+                    {
+                        "Effect": "Allow",
+                        "Action": "*",
+                        "Resource": "arn:aws:execute-api:us-east-1:123456789012:1234567890/prod/GET/hello",
+                    }
+                ],
+                "arn:aws:execute-api:us-east-1:123456789012:1234567890/prod/GET/hello",
+                True,
+            ),
+            (
+                "wildcard deny action overrides allow",
+                [
+                    {
+                        "Effect": "Allow",
+                        "Action": "execute-api:Invoke",
+                        "Resource": "arn:aws:execute-api:us-east-1:123456789012:1234567890/prod/*",
+                    },
+                    {
+                        "Effect": "Deny",
+                        "Action": "execute-api:*",
+                        "Resource": "arn:aws:execute-api:us-east-1:123456789012:1234567890/prod/GET/admin",
+                    },
+                ],
+                "arn:aws:execute-api:us-east-1:123456789012:1234567890/prod/GET/admin",
+                False,
+            ),
+        ]
+    )
+    def test_is_resource_authorized_honors_deny_and_action_wildcards(self, name, statements, method_arn, expected):
+        auth = LambdaAuthorizer("my auth", Mock(), Mock(), [], Mock(), Mock(), Mock())
+        response = {"policyDocument": {"Statement": statements}}
+
+        result = auth._is_resource_authorized(response, method_arn)
+
+        self.assertEqual(result, expected, name)
+
+
 class TestLambdaAuthorizerIamPolicyValidator(TestCase):
     @parameterized.expand(
         [

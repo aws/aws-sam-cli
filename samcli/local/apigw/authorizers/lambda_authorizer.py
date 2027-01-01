@@ -20,10 +20,17 @@ _RESPONSE_POLICY_DOCUMENT = "policyDocument"
 _RESPONSE_IAM_STATEMENT = "Statement"
 _RESPONSE_IAM_EFFECT = "Effect"
 _RESPONSE_IAM_EFFECT_ALLOW = "Allow"
+_RESPONSE_IAM_EFFECT_DENY = "Deny"
 _RESPONSE_IAM_ACTION = "Action"
 _RESPONSE_IAM_RESOURCE = "Resource"
 _SIMPLE_RESPONSE_IS_AUTH = "isAuthorized"
 _IAM_INVOKE_ACTION = "execute-api:Invoke"
+
+
+def _matches_iam_pattern(pattern: str, value: str) -> bool:
+    """Match an IAM wildcard pattern, escaping regex syntax in literal characters."""
+    regex = re.escape(pattern).replace(r"\*", ".*").replace(r"\?", ".") + "$"
+    return re.match(regex, value) is not None
 
 
 class IdentitySource(ABC):
@@ -372,31 +379,37 @@ class LambdaAuthorizer(Authorizer):
         """
         policy_document = response.get(_RESPONSE_POLICY_DOCUMENT, {})
         all_statements = policy_document.get(_RESPONSE_IAM_STATEMENT, [])
+        allowed = False
 
         for statement in all_statements:
-            if statement.get(_RESPONSE_IAM_EFFECT) != _RESPONSE_IAM_EFFECT_ALLOW:
+            effect = statement.get(_RESPONSE_IAM_EFFECT)
+            if effect not in (_RESPONSE_IAM_EFFECT_ALLOW, _RESPONSE_IAM_EFFECT_DENY):
                 continue
-
-            action = statement.get(_RESPONSE_IAM_ACTION, [])
-            action_list = action if isinstance(action, list) else [action]
-
-            if _IAM_INVOKE_ACTION not in action_list:
+            if not self._statement_applies(statement, method_arn):
                 continue
+            if effect == _RESPONSE_IAM_EFFECT_DENY:
+                return False
+            allowed = True
 
-            resource = statement.get(_RESPONSE_IAM_RESOURCE, [])
-            resource_list = resource if isinstance(resource, list) else [resource]
+        return allowed
 
-            for resource_arn in resource_list:
-                # form a regular expression from the possible wildcard resource ARN;
-                # escape it first so that regex syntax in the ARN itself (such as the
-                # "$" in the HTTP API "$default" stage) is matched literally
-                regex_method_arn = re.escape(resource_arn).replace(r"\*", ".*").replace(r"\?", ".")
-                regex_method_arn += "$"
+    @staticmethod
+    def _statement_applies(statement: dict, method_arn: str) -> bool:
+        """Return whether an IAM statement's action and resource match the request."""
+        action = statement.get(_RESPONSE_IAM_ACTION, [])
+        action_list = action if isinstance(action, list) else [action]
+        if not any(
+            isinstance(action_value, str) and _matches_iam_pattern(action_value, _IAM_INVOKE_ACTION)
+            for action_value in action_list
+        ):
+            return False
 
-                if re.match(regex_method_arn, method_arn):
-                    return True
-
-        return False
+        resource = statement.get(_RESPONSE_IAM_RESOURCE, [])
+        resource_list = resource if isinstance(resource, list) else [resource]
+        return any(
+            isinstance(resource_arn, str) and _matches_iam_pattern(resource_arn, method_arn)
+            for resource_arn in resource_list
+        )
 
     def _validate_simple_response(self, response: dict) -> bool:
         """
