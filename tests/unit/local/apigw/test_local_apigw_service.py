@@ -1015,6 +1015,158 @@ class TestApiGatewayService(TestCase):
 
         self.assertEqual(result, unauth_mock)
 
+    @patch.object(LocalApigwService, "get_request_methods_endpoints")
+    @patch.object(LocalApigwService, "_create_method_arn")
+    @patch.object(LocalApigwService, "_generate_lambda_authorizer_event")
+    @patch.object(LocalApigwService, "_valid_identity_sources")
+    @patch.object(LocalApigwService, "_invoke_lambda_function")
+    @patch("samcli.local.apigw.local_apigw_service.construct_v1_event")
+    @patch("samcli.local.apigw.local_apigw_service.construct_v2_event_http")
+    def test_lambda_auth_unauthorized_response_includes_cors_headers(
+        self,
+        v2_event_mock,
+        v1_event_mock,
+        invoke_mock,
+        validate_id_mock,
+        gen_auth_event_mock,
+        method_arn_mock,
+        request_mock,
+    ):
+        # An authorizer denial response must carry the route's CORS headers,
+        # like a live API Gateway does. https://github.com/aws/aws-sam-cli/issues/9087
+        request_mock.return_value = ("test", "test")
+        validate_id_mock.return_value = True
+        invoke_mock.side_effect = AuthorizerUnauthorizedRequest("msg")
+
+        auth = LambdaAuthorizer(Mock(), Mock(), "auth_lambda", [], Mock(), Mock(), Mock())
+        self.api_gateway_route.authorizer_object = auth
+        self.api_gateway_route.cors = Cors("http://example.com", "GET,POST", "Content-Type", None, None)
+
+        self.api_service._get_current_route = MagicMock()
+        self.api_service._get_current_route.return_value = self.api_gateway_route
+        self.api_service._get_current_route.methods = []
+        self.api_service._get_current_route.return_value.payload_format_version = "2.0"
+        v1_event_mock.return_value = {}
+
+        result = self.api_service._request_handler()
+
+        self.assertEqual(result.status_code, 403)
+        self.assertEqual(result.headers.get("Access-Control-Allow-Origin"), "http://example.com")
+        self.assertEqual(result.headers.get("Access-Control-Allow-Methods"), "GET,POST")
+        self.assertEqual(result.headers.get("Access-Control-Allow-Headers"), "Content-Type")
+
+    @patch.object(LocalApigwService, "get_request_methods_endpoints")
+    @patch.object(LocalApigwService, "_create_method_arn")
+    @patch.object(LocalApigwService, "_generate_lambda_authorizer_event")
+    @patch.object(LocalApigwService, "_valid_identity_sources")
+    @patch.object(LocalApigwService, "_invoke_lambda_function")
+    @patch("samcli.local.apigw.local_apigw_service.construct_v1_event")
+    @patch("samcli.local.apigw.local_apigw_service.construct_v2_event_http")
+    def test_lambda_auth_unauthorized_response_includes_cors_headers_http_api(
+        self,
+        v2_event_mock,
+        v1_event_mock,
+        invoke_mock,
+        validate_id_mock,
+        gen_auth_event_mock,
+        method_arn_mock,
+        request_mock,
+    ):
+        # HTTP API scenario from https://github.com/aws/aws-sam-cli/issues/9087:
+        # the browser's Origin must get Access-Control-Allow-Origin back on denial.
+        request_mock.return_value = ("test", "test")
+        origin_ctx = flask.Flask("test_app").test_request_context(headers={"Origin": "http://example.com"})
+        origin_ctx.push()
+        try:
+            validate_id_mock.return_value = True
+            invoke_mock.side_effect = AuthorizerUnauthorizedRequest("msg")
+
+            auth = LambdaAuthorizer(Mock(), Mock(), "auth_lambda", [], Mock(), Mock(), Mock())
+            self.http_gateway_route.authorizer_object = auth
+            self.http_gateway_route.cors = Cors("http://example.com", "GET,POST", "Content-Type", None, None)
+
+            self.http_service._get_current_route = MagicMock()
+            self.http_service._get_current_route.return_value = self.http_gateway_route
+            self.http_service._get_current_route.methods = []
+            self.http_service._get_current_route.return_value.payload_format_version = "2.0"
+            v2_event_mock.return_value = {}
+
+            result = self.http_service._request_handler()
+
+            self.assertEqual(result.status_code, 403)
+            self.assertEqual(result.headers.get("Access-Control-Allow-Origin"), "http://example.com")
+        finally:
+            origin_ctx.pop()
+
+    @patch.object(LocalApigwService, "get_request_methods_endpoints")
+    @patch.object(LocalApigwService, "_generate_lambda_authorizer_event")
+    @patch.object(LocalApigwService, "_valid_identity_sources")
+    @patch.object(LocalApigwService, "_invoke_lambda_function")
+    @patch("samcli.local.apigw.local_apigw_service.construct_v1_event")
+    @patch("samcli.local.apigw.local_apigw_service.construct_v2_event_http")
+    def test_lambda_auth_missing_identity_sources_response_includes_cors_headers(
+        self,
+        v2_event_mock,
+        v1_event_mock,
+        invoke_mock,
+        validate_id_mock,
+        gen_auth_event_mock,
+        request_mock,
+    ):
+        request_mock.return_value = ("test", "test")
+        validate_id_mock.return_value = False
+
+        auth = LambdaAuthorizer(Mock(), Mock(), "auth_lambda", [], Mock(), Mock(), Mock())
+        self.api_gateway_route.authorizer_object = auth
+        self.api_gateway_route.cors = Cors("http://example.com", "GET,POST", "Content-Type", None, None)
+
+        self.api_service._get_current_route = MagicMock()
+        self.api_service._get_current_route.return_value = self.api_gateway_route
+        self.api_service._get_current_route.methods = []
+        self.api_service._get_current_route.return_value.payload_format_version = "2.0"
+        v1_event_mock.return_value = {}
+
+        result = self.api_service._request_handler()
+
+        self.assertEqual(result.status_code, 401)
+        self.assertEqual(result.headers.get("Access-Control-Allow-Origin"), "http://example.com")
+
+    @patch.object(LocalApigwService, "get_request_methods_endpoints")
+    @patch.object(LocalApigwService, "_create_method_arn")
+    @patch.object(LocalApigwService, "_generate_lambda_authorizer_event")
+    @patch.object(LocalApigwService, "_valid_identity_sources")
+    @patch.object(LocalApigwService, "_invoke_lambda_function")
+    @patch("samcli.local.apigw.local_apigw_service.construct_v1_event")
+    @patch("samcli.local.apigw.local_apigw_service.construct_v2_event_http")
+    def test_lambda_auth_unauthorized_response_has_no_cors_headers_when_cors_not_configured(
+        self,
+        v2_event_mock,
+        v1_event_mock,
+        invoke_mock,
+        validate_id_mock,
+        gen_auth_event_mock,
+        method_arn_mock,
+        request_mock,
+    ):
+        # Without CORS configured, denial responses are unchanged.
+        request_mock.return_value = ("test", "test")
+        validate_id_mock.return_value = True
+        invoke_mock.side_effect = AuthorizerUnauthorizedRequest("msg")
+
+        auth = LambdaAuthorizer(Mock(), Mock(), "auth_lambda", [], Mock(), Mock(), Mock())
+        self.api_gateway_route.authorizer_object = auth
+
+        self.api_service._get_current_route = MagicMock()
+        self.api_service._get_current_route.return_value = self.api_gateway_route
+        self.api_service._get_current_route.methods = []
+        self.api_service._get_current_route.return_value.payload_format_version = "2.0"
+        v1_event_mock.return_value = {}
+
+        result = self.api_service._request_handler()
+
+        self.assertEqual(result.status_code, 403)
+        self.assertNotIn("Access-Control-Allow-Origin", result.headers)
+
     @patch.object(LocalApigwService, "_invoke_lambda_function")
     @patch.object(LocalApigwService, "_create_method_arn")
     @patch.object(EventTracker, "track_event")
