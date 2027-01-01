@@ -426,3 +426,139 @@ class TestResolveConditionsSectionMultiKeyDict:
         }
         result = process_template(template, parameter_values={"Env": "prod"})
         assert "IsProduction" in result.get("Conditions", {})
+
+
+class TestPartialModeKeepsUnresolvedIntrinsics:
+    """In PARTIAL mode, Fn::Sub, Fn::Join and Fn::Base64 keep their call when a value is only known at deploy time.
+
+    See https://github.com/aws/aws-sam-cli/issues/9513
+    """
+
+    @staticmethod
+    def _resolve(properties):
+        template = {
+            "Transform": "AWS::LanguageExtensions",
+            "Parameters": {"Env": {"Type": "String", "Default": "dev"}},
+            "Mappings": {"Map": {"dev": {"Key": "found"}}},
+            "Resources": {
+                "Queue": {"Type": "AWS::SQS::Queue"},
+                "Topic": {"Type": "AWS::SNS::Topic", "Properties": properties},
+            },
+        }
+        return process_template(template)["Resources"]["Topic"]["Properties"]
+
+    @pytest.mark.parametrize(
+        "value, expected",
+        [
+            ({"Fn::Sub": "${Queue.Arn}-x"}, {"Fn::Sub": "${Queue.Arn}-x"}),
+            ({"Fn::Sub": "${Env}-${Queue}"}, {"Fn::Sub": "dev-${Queue}"}),
+            ({"Fn::Sub": "${!Literal}-${Queue}"}, {"Fn::Sub": "${!Literal}-${Queue}"}),
+            ({"Fn::Sub": "${!Literal}-${Env}"}, "${Literal}-dev"),
+            (
+                {"Fn::Sub": ["${Arn}-x", {"Arn": {"Fn::GetAtt": ["Queue", "Arn"]}}]},
+                {"Fn::Sub": ["${Arn}-x", {"Arn": {"Fn::GetAtt": ["Queue", "Arn"]}}]},
+            ),
+            ({"Fn::Join": ["-", [{"Ref": "Queue"}, "x"]]}, {"Fn::Join": ["-", [{"Ref": "Queue"}, "x"]]}),
+            ({"Fn::Join": ["-", [{"Ref": "Env"}, "x"]]}, "dev-x"),
+            (
+                {"Fn::Base64": {"Fn::Sub": "echo ${AWS::StackName}"}},
+                {"Fn::Base64": {"Fn::Sub": "echo ${AWS::StackName}"}},
+            ),
+            ({"Fn::Base64": {"Fn::GetAtt": ["Queue", "Arn"]}}, {"Fn::Base64": {"Fn::GetAtt": ["Queue", "Arn"]}}),
+            ({"Fn::Base64": {"Fn::Sub": "echo ${Env}"}}, "ZWNobyBkZXY="),
+        ],
+    )
+    def test_keeps_call_only_when_a_value_is_unresolved(self, value, expected):
+        assert self._resolve({"Value": value})["Value"] == expected
+
+    @pytest.mark.parametrize(
+        "key",
+        [
+            {"Fn::Sub": "${Queue}"},
+            {"Fn::Join": ["-", [{"Ref": "Queue"}, "x"]]},
+            {"Fn::Join": ["-", {"Fn::Split": ["|", {"Fn::Sub": "${Queue}|x"}]}]},
+        ],
+    )
+    def test_find_in_map_with_kept_key_falls_back_to_default_value(self, key):
+        # Same result as before the call was kept, see Kotlin case fnFindInMapWithUnsupportedFunctionFnSub
+        value = {"Fn::FindInMap": ["Map", key, "Key", {"DefaultValue": "fallback"}]}
+        assert self._resolve({"Value": value})["Value"] == "fallback"
+
+    def test_find_in_map_with_resolved_sub_key(self):
+        value = {"Fn::FindInMap": ["Map", {"Fn::Sub": "${Env}"}, "Key"]}
+        assert self._resolve({"Value": value})["Value"] == "found"
+
+    def test_full_mode_still_raises(self):
+        value = {"Fn::Sub": "${Queue}-x"}
+        from samcli.lib.cfn_language_extensions.exceptions import UnresolvableReferenceError
+        from samcli.lib.cfn_language_extensions.models import ResolutionMode
+
+        template = {
+            "Resources": {
+                "Queue": {"Type": "AWS::SQS::Queue"},
+                "Topic": {"Type": "AWS::SNS::Topic", "Properties": {"Value": value}},
+            }
+        }
+        with pytest.raises(UnresolvableReferenceError):
+            process_template(template, resolution_mode=ResolutionMode.FULL)
+
+
+class TestPartialModeNestedUnresolvedIntrinsics:
+    """Unresolved Fn::Sub / Fn::Join nested in other functions keep their call, so they resolve later.
+
+    Cases contributed by @amising6 in https://github.com/aws/aws-sam-cli/issues/9513
+    """
+
+    @staticmethod
+    def _outputs(outputs):
+        template = {
+            "Transform": "AWS::LanguageExtensions",
+            "Parameters": {"Stage": {"Type": "String", "Default": "dev"}},
+            "Conditions": {"Enabled": {"Fn::Equals": [{"Ref": "Stage"}, "dev"]}},
+            "Resources": {"Table": {"Type": "AWS::DynamoDB::Table"}},
+            "Outputs": outputs,
+        }
+        return {name: output["Value"] for name, output in process_template(template)["Outputs"].items()}
+
+    @pytest.mark.parametrize(
+        "value, expected",
+        [
+            (
+                {"Fn::Select": [0, {"Fn::Split": ["|", {"Fn::Sub": "${Table}|suffix"}]}]},
+                {"Fn::Select": [0, {"Fn::Split": ["|", {"Fn::Sub": "${Table}|suffix"}]}]},
+            ),
+            (
+                {"Fn::Select": [0, {"Fn::Split": ["|", {"Fn::Join": ["|", [{"Ref": "Table"}, "suffix"]]}]}]},
+                {"Fn::Select": [0, {"Fn::Split": ["|", {"Fn::Join": ["|", [{"Ref": "Table"}, "suffix"]]}]}]},
+            ),
+            (
+                {"Fn::If": ["Enabled", {"Fn::Join": ["-", [{"Ref": "Table"}, "enabled"]]}, "disabled"]},
+                {"Fn::Join": ["-", [{"Ref": "Table"}, "enabled"]]},
+            ),
+            ({"Fn::Select": [0, {"Fn::Split": ["|", {"Fn::Sub": "${Stage}|suffix"}]}]}, "dev"),
+            (
+                {"Fn::Join": ["-", {"Fn::Split": ["|", {"Fn::Sub": "${Table}|suffix"}]}]},
+                {"Fn::Join": ["-", {"Fn::Split": ["|", {"Fn::Sub": "${Table}|suffix"}]}]},
+            ),
+            (
+                {"Fn::Join": ["-", {"Fn::Split": ["|", {"Fn::Join": ["|", [{"Ref": "Table"}, "suffix"]]}]}]},
+                {"Fn::Join": ["-", {"Fn::Split": ["|", {"Fn::Join": ["|", [{"Ref": "Table"}, "suffix"]]}]}]},
+            ),
+            ({"Fn::Join": ["-", {"Fn::Split": ["|", {"Fn::Sub": "${Stage}|suffix"}]}]}, "dev-suffix"),
+        ],
+    )
+    def test_nested(self, value, expected):
+        assert self._outputs({"Result": {"Value": value}}) == {"Result": expected}
+
+    def test_for_each_body(self):
+        outputs = {
+            "Fn::ForEach::OutputLoop": [
+                "Suffix",
+                ["A", "B"],
+                {"Result${Suffix}": {"Value": {"Fn::Sub": "${Table}-${Suffix}"}}},
+            ]
+        }
+        assert self._outputs(outputs) == {
+            "ResultA": {"Fn::Sub": "${Table}-A"},
+            "ResultB": {"Fn::Sub": "${Table}-B"},
+        }

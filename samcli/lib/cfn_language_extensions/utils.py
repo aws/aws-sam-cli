@@ -68,6 +68,12 @@ def is_intrinsic_key(key: str) -> bool:
     return key.startswith("Fn::") or key in _INTRINSIC_SINGLE_KEYS
 
 
+def is_intrinsic_function(value: Any) -> bool:
+    """Return True if *value* is an intrinsic function call such as ``{"Ref": "X"}``
+    or ``{"Fn::GetAtt": ["X", "Arn"]}``: a dict with a single intrinsic key."""
+    return isinstance(value, dict) and len(value) == 1 and is_intrinsic_key(next(iter(value)))
+
+
 def is_unresolved_param_or_pseudo_ref(value: Any, context: "TemplateProcessingContext") -> bool:
     """Return True if *value* is ``{"Ref": <name>}`` where ``<name>`` is a declared
     template parameter or a pseudo-parameter — i.e. an unresolved reference that

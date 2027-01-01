@@ -144,7 +144,7 @@ class FnSubResolver(IntrinsicFunctionResolver):
 
         return resolved
 
-    def _substitute(self, template_string: str, variable_map: Dict[str, Any]) -> str:
+    def _substitute(self, template_string: str, variable_map: Dict[str, Any]) -> Any:
         """
         Perform variable substitution in the template string.
 
@@ -153,34 +153,53 @@ class FnSubResolver(IntrinsicFunctionResolver):
             variable_map: The variable map for substitution.
 
         Returns:
-            The string with placeholders substituted.
+            The string with placeholders substituted. In partial mode, when a
+            placeholder cannot be resolved locally (a resource, a resource
+            attribute, a pseudo-parameter without a value...), the Fn::Sub call
+            is kept with the resolved placeholders substituted, so that
+            CloudFormation substitutes the rest at deploy time.
         """
+        from samcli.lib.cfn_language_extensions.models import ResolutionMode
+
+        partial = self.context.resolution_mode == ResolutionMode.PARTIAL
+        resolved_values: Dict[str, Any] = {}
+        unresolved_names = []
+        for match in PLACEHOLDER_PATTERN.finditer(template_string):
+            var_name = str(match.group(1))
+            if var_name.startswith("!") or var_name in resolved_values:
+                continue
+            value = self._resolve_variable(var_name, variable_map)
+            # A variable map value that is still an intrinsic, e.g. {"Ref": "MyBucket"}, is not resolved either
+            if value is None or (partial and isinstance(value, dict)):
+                if not partial:
+                    raise UnresolvableReferenceError("Fn::Sub", var_name)
+                unresolved_names.append(var_name)
+            else:
+                resolved_values[var_name] = value
+        keep_sub = bool(unresolved_names)
 
         def replace_placeholder(match: re.Match) -> str:
             """Replace a single placeholder with its value."""
             var_name = str(match.group(1))
 
-            # Handle escape syntax: ${!Literal} -> ${Literal}
+            # Handle escape syntax: ${!Literal} -> ${Literal}, unless the Fn::Sub call is kept
             if var_name.startswith("!"):
-                return "${" + var_name[1:] + "}"
+                return str(match.group(0)) if keep_sub else "${" + var_name[1:] + "}"
 
-            # Try to resolve the variable
-            resolved_value = self._resolve_variable(var_name, variable_map)
+            if var_name in resolved_values:
+                text = self._value_to_string(resolved_values[var_name])
+                # Inside the kept Fn::Sub, "${" in a value would be read as a placeholder again
+                return text.replace("${", "${!") if keep_sub else text
 
-            if resolved_value is not None:
-                # Convert to string for substitution
-                return self._value_to_string(resolved_value)
-
-            # If not resolved, check resolution mode
-            from samcli.lib.cfn_language_extensions.models import ResolutionMode
-
-            if self.context.resolution_mode == ResolutionMode.FULL:
-                raise UnresolvableReferenceError("Fn::Sub", var_name)
             # In partial mode, preserve the placeholder
             return str(match.group(0))
 
-        result = PLACEHOLDER_PATTERN.sub(replace_placeholder, template_string)
-        return str(result)
+        result = str(PLACEHOLDER_PATTERN.sub(replace_placeholder, template_string))
+        if not keep_sub:
+            return result
+
+        unresolved_variables = {name: variable_map[name] for name in unresolved_names if name in variable_map}
+        return {"Fn::Sub": [result, unresolved_variables]} if unresolved_variables else {"Fn::Sub": result}
 
     def _resolve_variable(self, var_name: str, variable_map: Dict[str, Any]) -> Optional[Any]:
         """
