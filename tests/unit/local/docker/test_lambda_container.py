@@ -301,6 +301,43 @@ class TestLambdaContainer_init(TestCase):
     @patch("samcli.local.docker.utils.get_validated_container_client")
     @patch.object(LambdaContainer, "_get_config")
     @patch.object(LambdaContainer, "_get_image")
+    def test_must_not_duplicate_entrypoint_for_image_debug_with_runtime(
+        self, get_image_mock, get_config_mock, mock_get_validated_client
+    ):
+        get_image_mock.return_value = IMAGE
+        get_config_mock.return_value = {"Cmd": ["app.lambda_handler"], "Entrypoint": ["/lambda-entrypoint.sh"]}
+        mock_get_validated_client.return_value = Mock()
+
+        toolkit_debug_args = (
+            "/var/lang/bin/python3.13 /tmp/lambci_debug_files/py_debug_wrapper.py "
+            "--listen 0.0.0.0:5858 --wait-for-client --log-to-stderr /var/runtime/bootstrap.py"
+        )
+        debug_options = DebugContext(debug_ports=[5858], debugger_path="/tmp/debugger", debug_args=toolkit_debug_args)
+
+        container = LambdaContainer(
+            image_config=None,
+            imageuri="mylambda_image:v1",
+            packagetype=IMAGE,
+            runtime="python3.13",
+            handler=None,
+            code_dir=None,
+            layers=[],
+            lambda_image=Mock(),
+            architecture="x86_64",
+            env_vars={},
+            memory_mb=2048,
+            debug_options=debug_options,
+            function_full_path="TBOMAPIFunction",
+        )
+
+        self.assertEqual(
+            LambdaContainer._get_default_entry_point() + toolkit_debug_args.split(" "),
+            container._entrypoint,
+        )
+
+    @patch("samcli.local.docker.utils.get_validated_container_client")
+    @patch.object(LambdaContainer, "_get_config")
+    @patch.object(LambdaContainer, "_get_image")
     @patch.object(LambdaContainer, "_get_exposed_ports")
     @patch.object(LambdaContainer, "_get_additional_options")
     @patch.object(LambdaContainer, "_get_additional_volumes")
