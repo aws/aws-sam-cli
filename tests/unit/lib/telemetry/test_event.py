@@ -106,6 +106,16 @@ class TestEventCreation(TestCase):
             },
         )
 
+    def test_event_repr(self):
+        thread_id = uuid4()
+        test_event = Event("UsedFeature", "Accelerate", thread_id, exception_name="ValueError")
+
+        self.assertEqual(
+            repr(test_event),
+            f"Event(event_name=UsedFeature, event_value=Accelerate, thread_id={thread_id.hex}, "
+            f"time_stamp={test_event.time_stamp}, exception_name=ValueError)",
+        )
+
 
 class TestCustomerManagedRuntimeEventValues(TestCase):
     def test_build_function_runtime_accepts_custom(self):
