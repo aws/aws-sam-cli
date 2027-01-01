@@ -501,6 +501,13 @@ class TestIntrinsicFnSubResolver(TestCase):
 
         self.assertEqual(result, r"C:\project\data/us-east-1")
 
+    def test_fn_sub_writes_escaped_placeholder_as_literal(self):
+        result = self.resolver.intrinsic_property_resolver(
+            {"Fn::Sub": "${AWS::Region} ${!Literal} ${!AWS::Region}"}, False
+        )
+
+        self.assertEqual(result, "us-east-1 ${Literal} ${AWS::Region}")
+
     def test_fn_sub_basic_uri(self):
         intrinsic = {
             "Fn::Sub": "arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${LambdaFunction.Arn}/invocations"
