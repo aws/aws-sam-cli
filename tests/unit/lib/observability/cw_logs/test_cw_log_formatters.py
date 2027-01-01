@@ -1,6 +1,6 @@
 import json
 from unittest import TestCase
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from parameterized import parameterized
 
@@ -108,6 +108,23 @@ class TestCWJsonFormatter(TestCase):
         input_msg = '{"a": "b"}'
         expected_msg = json.dumps(data, indent=2)
 
+        event = CWLogEvent("group_name", {"message": input_msg})
+
+        result = self.formatter.map(event)
+        self.assertEqual(result.message, expected_msg)
+
+    @parameterized.expand(
+        [
+            ("utf-8", '{"a": "Zoë 日本語"}', '{\n  "a": "Zoë 日本語"\n}'),
+            ("cp1252", '{"a": "Zoë"}', '{\n  "a": "Zoë"\n}'),
+            # escaped when stdout can't encode the characters
+            ("cp1252", '{"a": "Zoë 日本語"}', '{\n  "a": "Zo\\u00eb \\u65e5\\u672c\\u8a9e"\n}'),
+            ("utf-8", '{"a": "Zoë \\ud83d"}', '{\n  "a": "Zo\\u00eb \\ud83d"\n}'),
+        ]
+    )
+    @patch("samcli.lib.observability.cw_logs.cw_log_formatters.sys")
+    def test_must_keep_printable_non_ascii_characters(self, encoding, input_msg, expected_msg, sys_mock):
+        sys_mock.stdout.encoding = encoding
         event = CWLogEvent("group_name", {"message": input_msg})
 
         result = self.formatter.map(event)
