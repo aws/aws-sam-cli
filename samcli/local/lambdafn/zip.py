@@ -50,7 +50,8 @@ def _extract(file_info, output_dir, zip_ref, mount_symlinks=False):
     Returns
     -------
     string
-        Returns the target path the Zip Entry was extracted to.
+        Returns the target path the Zip Entry was extracted to, or None when the
+        entry was skipped because it conflicts with an existing path.
 
     Raises
     ------
@@ -60,6 +61,32 @@ def _extract(file_info, output_dir, zip_ref, mount_symlinks=False):
 
     # Handle any regular file/directory entries
     if not _is_symlink(file_info):
+        # Some archives (e.g. jars built with certain Java build tools) contain both a
+        # directory entry ("LICENSE/") and a file entry ("LICENSE") for the same path.
+        # zipfile.extract() cannot handle this: extracting the file entry after the
+        # directory entry raises IsADirectoryError (issue 6263), and extracting the
+        # directory entry after the file entry raises FileExistsError. Resolve the
+        # conflict so that real file contents survive empty placeholder directories.
+        target_path = os.path.normpath(os.path.join(output_dir, file_info.filename))
+        if file_info.is_dir():
+            if os.path.isfile(target_path):
+                LOG.warning(
+                    "Zip entry '%s' is a directory, but a file with the same name was already extracted. "
+                    "Skipping the directory entry.",
+                    file_info.filename,
+                )
+                return None
+        elif os.path.isdir(target_path):
+            try:
+                # Only remove the placeholder when it is empty, so nothing is lost.
+                os.rmdir(target_path)
+            except OSError:
+                LOG.warning(
+                    "Zip entry '%s' is a file, but a non-empty directory with the same name already exists. "
+                    "Skipping the file entry.",
+                    file_info.filename,
+                )
+                return None
         return zip_ref.extract(file_info, output_dir)
 
     source = zip_ref.read(file_info.filename).decode("utf8")
@@ -132,9 +159,11 @@ def unzip(zip_file_path, output_dir, permission=None, mount_symlinks=False):
             try:
                 extracted_path = _extract(file_info, output_dir, zip_ref, mount_symlinks)
 
+                # A skipped entry returns None: no permissions are applied, so the
+                # permissions of the existing path it conflicts with are left untouched.
                 # If the extracted_path is a symlink, do not set the permissions. If the target of the symlink does not
                 # exist, then os.chmod will fail with FileNotFoundError
-                if not os.path.islink(extracted_path):
+                if extracted_path and not os.path.islink(extracted_path):
                     _set_permissions(file_info, extracted_path)
                     _override_permissions(extracted_path, permission)
             except ValueError:
