@@ -2209,3 +2209,71 @@ class TestPathConverter(TestCase):
         path_converter = CatchAllPathConverter(map)
         path = "/path/test/sub_path"
         self.assertRegex(path, path_converter.regex)
+
+
+class TestGenerateLambdaEventBinaryMediaTypes(TestCase):
+    def _build_flask_request(self, body: bytes, content_type: str = "application/json") -> Mock:
+        flask_request = Mock()
+        flask_request.method = "POST"
+        flask_request.path = "/test"
+        flask_request.endpoint = "/test"
+        flask_request.remote_addr = "127.0.0.1"
+        flask_request.host = "127.0.0.1:3000"
+        flask_request.scheme = "http"
+        flask_request.environ = {"SERVER_PROTOCOL": "HTTP/1.1"}
+        flask_request.mimetype = content_type
+        flask_request.get_data.return_value = body
+        flask_request.query_string = b""
+        flask_request.args = Mock()
+        flask_request.args.lists.return_value = []
+        flask_request.view_args = None
+        flask_request.cookies = {}
+        flask_request.headers = Headers({"Content-Type": content_type})
+        return flask_request
+
+    @parameterized.expand(
+        [
+            param("wildcard", ["*/*"]),
+            param("exact_match", ["application/json"]),
+        ]
+    )
+    def test_rest_api_encodes_matching_binary_media_types(self, _name, binary_media_types):
+        api = Api()
+        api.binary_media_types_set = set(binary_media_types)
+        service = LocalApigwService(api=api, lambda_runner=Mock())
+        route = Route(function_name="RestFn", path="/test", methods=["POST"], event_type=Route.API)
+        raw_body = b'{"hello": "world"}'
+        flask_request = self._build_flask_request(raw_body)
+
+        event = service._generate_lambda_event(flask_request, route, "POST", "/test")
+
+        self.assertTrue(event["isBase64Encoded"])
+        self.assertEqual(base64.b64decode(event["body"]), raw_body)
+
+    @parameterized.expand(
+        [
+            param("http_v2_wildcard", "2.0", ["*/*"]),
+            param("http_v2_exact_match", "2.0", ["application/json"]),
+            param("http_v2_default_wildcard", None, ["*/*"]),
+            param("http_v1_wildcard", "1.0", ["*/*"]),
+            param("http_v1_exact_match", "1.0", ["application/json"]),
+        ]
+    )
+    def test_http_api_ignores_rest_binary_media_types(self, _name, payload_format_version, binary_media_types):
+        api = Api()
+        api.binary_media_types_set = set(binary_media_types)
+        service = LocalApigwService(api=api, lambda_runner=Mock())
+        route = Route(
+            function_name="HttpFn",
+            path="/test",
+            methods=["POST"],
+            event_type=Route.HTTP,
+            payload_format_version=payload_format_version,
+        )
+        raw_body = b'{"hello": "world"}'
+        flask_request = self._build_flask_request(raw_body)
+
+        event = service._generate_lambda_event(flask_request, route, "POST", "/test")
+
+        self.assertFalse(event["isBase64Encoded"])
+        self.assertEqual(event["body"], raw_body.decode("utf-8"))
