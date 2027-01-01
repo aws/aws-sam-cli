@@ -231,35 +231,69 @@ Testing application behaviour against authorizers deployed on AWS can be done us
         -------
         A list of routes without duplicate routes with the same function_name and method
         """
+        if not cors:
+            return routes
+
+        paths_with_options: Set[Tuple[str, str]] = {
+            (route.stack_path, route.path) for route in routes if "OPTIONS" in route.methods
+        }
 
         def add_options_to_route(route: Route) -> Route:
-            if "OPTIONS" not in route.methods:
+            if "OPTIONS" not in route.methods and (route.stack_path, route.path) not in paths_with_options:
                 route.methods.append("OPTIONS")
             return route
 
-        return routes if not cors else [add_options_to_route(route) for route in routes]
+        return [add_options_to_route(route) for route in routes]
 
     @staticmethod
     def dedupe_function_routes(routes: List[Route]) -> List[Route]:
         """
-         Remove duplicate routes that have the same function_name and method
+        Merge routes that share the same stack_path, function_name, path, operation_name, and authorizer,
+        while ensuring explicit HTTP methods take precedence over wildcard ANY methods on the same path.
 
-         route: list(Route)
-             List of Routes
+        Parameters
+        ----------
+        routes: list(Route)
+            List of Routes
 
         Return
         -------
-        A list of routes without duplicate routes with the same stack_path, function_name and method
+        A list of deduplicated routes preserving per-method authorizers and without duplicate methods
         """
-        grouped_routes: Dict[str, Route] = {}
+        explicit_methods_by_path: Dict[Tuple[str, str], Set[str]] = {}
+        for route in routes:
+            if not route.is_any_method:
+                path_key = (route.stack_path, route.path)
+                explicit_methods_by_path.setdefault(path_key, set()).update(route.methods)
+
+        grouped_routes: Dict[Tuple[str, Optional[str], str, str, str], Route] = {}
 
         for route in routes:
-            key = "{}-{}-{}-{}".format(route.stack_path, route.function_name, route.path, route.operation_name or "")
+            if route.is_any_method:
+                explicit_methods = explicit_methods_by_path.get((route.stack_path, route.path), set())
+                effective_methods = [m for m in route.methods if m not in explicit_methods]
+                if not effective_methods:
+                    continue
+            else:
+                effective_methods = list(route.methods)
+
+            authorizer_key = (
+                route.authorizer_name
+                if route.authorizer_name is not None
+                else (route.authorizer_object.authorizer_name if route.authorizer_object else "")
+            )
+            key = (
+                route.stack_path,
+                route.function_name,
+                route.path,
+                route.operation_name or "",
+                authorizer_key,
+            )
             config = grouped_routes.get(key, None)
-            methods = route.methods
+            merged_methods: Set[str] = set(effective_methods)
             if config:
-                methods += config.methods
-            sorted_methods = sorted(methods)
+                merged_methods.update(config.methods)
+            sorted_methods = sorted(merged_methods)
             # Prefer route-specific CORS over None
             cors = route.cors if route.cors is not None else (config.cors if config else None)
             grouped_routes[key] = Route(
@@ -272,6 +306,7 @@ Testing application behaviour against authorizers deployed on AWS can be done us
                 stack_path=route.stack_path,
                 authorizer_name=route.authorizer_name,
                 authorizer_object=route.authorizer_object,
+                use_default_authorizer=route.use_default_authorizer,
                 cors=cors,
             )
         return list(grouped_routes.values())
