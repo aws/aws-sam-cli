@@ -59,7 +59,18 @@ def construct_v1_event(
         # Flask does not parse/decode the request data. We should do it ourselves
         # Note(xinhol): here we change request_data's type from bytes to str and confused mypy
         # We might want to consider to use a new variable here.
-        request_data = request_data.decode("utf-8")
+        try:
+            request_data = request_data.decode("utf-8")
+        except UnicodeDecodeError:
+            # The body is not valid UTF-8, which means it is binary data (for example a
+            # file uploaded with multipart/form-data). API Gateway base64-encodes such
+            # bodies and sets isBase64Encoded to True, so mirror that behavior instead of
+            # crashing with UnicodeDecodeError. https://github.com/aws/aws-sam-cli/issues/7927
+            LOG.debug(
+                "Incoming Request body is not valid UTF-8. Base64 encoding the request data before sending to Lambda."
+            )
+            request_data = base64.b64encode(request_data).decode("utf-8")
+            is_base_64 = True
 
     query_string_dict, multi_value_query_string_dict = _query_string_params(flask_request)
 
@@ -134,7 +145,18 @@ def construct_v2_event_http(
 
     if request_data is not None:
         # Flask does not parse/decode the request data. We should do it ourselves
-        request_data = request_data.decode("utf-8")
+        try:
+            request_data = request_data.decode("utf-8")
+        except UnicodeDecodeError:
+            # The body is not valid UTF-8, which means it is binary data (for example a
+            # file uploaded with multipart/form-data). API Gateway base64-encodes such
+            # bodies and sets isBase64Encoded to True, so mirror that behavior instead of
+            # crashing with UnicodeDecodeError. https://github.com/aws/aws-sam-cli/issues/7927
+            LOG.debug(
+                "Incoming Request body is not valid UTF-8. Base64 encoding the request data before sending to Lambda."
+            )
+            request_data = base64.b64encode(request_data).decode("utf-8")
+            is_base_64 = True
 
     query_string_dict = _query_string_params_v_2_0(flask_request)
 
