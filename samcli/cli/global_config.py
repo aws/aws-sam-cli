@@ -307,7 +307,7 @@ class GlobalConfig(metaclass=Singleton):
             self._config_data = {}
             return
         try:
-            body = self.config_path.read_text()
+            body = self.config_path.read_text(encoding="utf-8")
             json_body = json.loads(body)
             self._config_data = json_body
             # Default existing fields to be persistent
@@ -331,7 +331,7 @@ class GlobalConfig(metaclass=Singleton):
             json_str = json.dumps(config_data, indent=4)
             if not self.config_dir.exists():
                 self.config_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-            self.config_path.write_text(json_str)
+            self.config_path.write_text(json_str, encoding="utf-8")
         except (OSError, ValueError) as ex:
             LOG.warning(
                 "Error when writing global config file: %s",

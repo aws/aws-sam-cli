@@ -320,3 +320,10 @@ class TestGlobalConfig(TestCase):
 
         GlobalConfig().set_accelerate_opt_in_stack(template_path, stack_name)
         self.assertTrue(GlobalConfig().is_accelerate_opt_in_stack(template_path, stack_name))
+
+    def test_config_io_uses_utf8_encoding(self):
+        gc = GlobalConfig()
+        gc._load_config()
+        self.path_read_mock.assert_called_with(encoding="utf-8")
+        gc.last_version_check = 123.4
+        self.path_write_mock.assert_called_with("{}", encoding="utf-8")
