@@ -139,6 +139,7 @@ class CfnBaseApiProvider:
                 allow_headers=allow_headers,
                 allow_credentials=allow_credentials,
                 max_age=max_age,
+                expose_headers=None,
             )
         elif cors_prop and isinstance(cors_prop, str):
             allow_origin = cors_prop
@@ -154,6 +155,7 @@ class CfnBaseApiProvider:
                 allow_headers=None,
                 allow_credentials=None,
                 max_age=None,
+                expose_headers=None,
             )
         return cors
 
@@ -265,12 +267,17 @@ class CfnBaseApiProvider:
 
             max_age = self._get_cors_prop_http(cors_prop, "MaxAge", int)
 
+            expose_headers = self._get_cors_prop_http(cors_prop, "ExposeHeaders", list)
+            if isinstance(expose_headers, list):
+                expose_headers = ",".join(expose_headers)
+
             cors = Cors(
                 allow_origin=allow_origins,
                 allow_methods=allow_methods,
                 allow_headers=allow_headers,
                 allow_credentials=allow_credentials,
                 max_age=max_age,
+                expose_headers=expose_headers,
             )
         elif cors_prop and isinstance(cors_prop, bool) and cors_prop:
             cors = Cors(
@@ -279,6 +286,7 @@ class CfnBaseApiProvider:
                 allow_headers=None,
                 allow_credentials=None,
                 max_age=None,
+                expose_headers=None,
             )
         return cors
 

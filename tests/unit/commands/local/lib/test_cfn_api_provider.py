@@ -824,6 +824,7 @@ class TestCloudFormationProviderWithApiGatewayV2(TestCase):
             allow_methods="GET,OPTIONS",
             allow_headers="x-apigateway-header",
             max_age=600,
+            expose_headers="x-total-count",
         )
 
         template = {
@@ -835,6 +836,7 @@ class TestCloudFormationProviderWithApiGatewayV2(TestCase):
                             "AllowHeaders": ["x-apigateway-header"],
                             "AllowMethods": ["GET"],
                             "AllowOrigins": ["https://example.com"],
+                            "ExposeHeaders": ["x-total-count"],
                             "MaxAge": 600,
                         }
                     },
