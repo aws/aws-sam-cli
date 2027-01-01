@@ -255,7 +255,10 @@ class CfnMetadataType(click.ParamType):
     # Use this regex when you have comma as delimiter Ex: "KeyName1=string,KeyName2=string"
     VALUE_REGEX_COMMA_DELIM = _generate_match_regex(match_pattern=".", delim=",")
 
-    _pattern = r"(?:{key}={value})".format(key=PARAM_AND_METADATA_KEY_REGEX, value=VALUE_REGEX_COMMA_DELIM)
+    # Unlike parameter names, metadata keys may contain characters such as ":", "-" and ".".
+    KEY_REGEX = r"([^\s,=]+)"
+
+    _pattern = r"(?:{key}={value})".format(key=KEY_REGEX, value=VALUE_REGEX_COMMA_DELIM)
 
     name = "string"
 
