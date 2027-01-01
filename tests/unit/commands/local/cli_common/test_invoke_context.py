@@ -1783,6 +1783,53 @@ class TestInvokeContext_get_debug_context(TestCase):
         pathlib_path_mock.resolve.assert_called_once_with(strict=True)
         pathlib_mock.assert_called_once_with("./path")
 
+    @patch("samcli.commands.local.cli_common.invoke_context.Path")
+    def test_debugger_path_not_found_without_debug_port(self, pathlib_mock):
+        error = OSError()
+        error.errno = errno.ENOENT
+        pathlib_mock.side_effect = error
+
+        with self.assertRaises(DebugContextException):
+            InvokeContext._get_debug_context(
+                debug_ports=None, debug_args=None, debugger_path="somepath", container_env_vars=None
+            )
+
+    @patch("samcli.commands.local.cli_common.invoke_context.Path")
+    def test_debugger_path_not_dir_without_debug_port(self, pathlib_mock):
+        pathlib_path_mock = Mock()
+        resolve_path_mock = Mock()
+        pathlib_path_mock.resolve.return_value = resolve_path_mock
+        resolve_path_mock.is_dir.return_value = False
+        pathlib_mock.return_value = pathlib_path_mock
+
+        with self.assertRaises(DebugContextException):
+            InvokeContext._get_debug_context(
+                debug_ports=None, debug_args=None, debugger_path="somepath", container_env_vars=None
+            )
+
+    @patch("samcli.commands.local.cli_common.invoke_context.DebugContext")
+    @patch("samcli.commands.local.cli_common.invoke_context.Path")
+    def test_debugger_path_resolves_without_debug_port(self, pathlib_mock, debug_context_mock):
+        pathlib_path_mock = Mock()
+        resolve_path_mock = Mock()
+        pathlib_path_mock.resolve.return_value = resolve_path_mock
+        resolve_path_mock.is_dir.return_value = True
+        resolve_path_mock.__str__ = Mock()
+        resolve_path_mock.__str__.return_value = "full/path"
+        pathlib_mock.return_value = pathlib_path_mock
+
+        debug_context_mock.return_value = "I am the DebugContext"
+
+        debug_context = InvokeContext._get_debug_context(None, None, "./path", None)
+
+        self.assertEqual(debug_context, "I am the DebugContext")
+        debug_context_mock.assert_called_once_with(
+            debug_ports=None, debug_args=None, debugger_path="full/path", debug_function=None, container_env_vars=None
+        )
+        resolve_path_mock.is_dir.assert_called_once()
+        pathlib_path_mock.resolve.assert_called_once_with(strict=True)
+        pathlib_mock.assert_called_once_with("./path")
+
 
 class TestInvokeContext_get_stacks(TestCase):
     @patch("samcli.commands.local.cli_common.invoke_context.SamLocalStackProvider.get_stacks")
