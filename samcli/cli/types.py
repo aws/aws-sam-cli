@@ -310,7 +310,11 @@ class CfnTags(click.ParamType):
     # Tags have additional constraints and they allow "+ - = . _ : / @" apart from alpha-numerics.
     TAG_REGEX = '[A-Za-z0-9\\"_:\\.\\/\\+-\\@=]'
 
-    _pattern = r"{tag}={tag}".format(tag=_generate_match_regex(match_pattern=TAG_REGEX, delim=" "))
+    # An unquoted key ends at the first "=", any later "=" belongs to the value.
+    _pattern = r"{key}={value}".format(
+        key=_generate_match_regex(match_pattern=TAG_REGEX, delim=" ="),
+        value=_generate_match_regex(match_pattern=TAG_REGEX, delim=" "),
+    )
     _quoted_pattern = _generate_match_regex(match_pattern=TAG_REGEX)
 
     name = "string,list"

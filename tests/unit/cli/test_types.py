@@ -743,3 +743,14 @@ class TestSyncWatchExcludeType(TestCase):
     def test_convert_fails_parse_input(self, input):
         with self.assertRaises(BadParameter):
             self.exclude_type.convert(input, MagicMock(), MagicMock())
+
+
+class TestCfnTagsWithEqualsInValue(TestCase):
+    def test_key_ends_at_first_equals_sign(self):
+        for value, expected in [
+            (("Key=abc==",), {"Key": "abc=="}),
+            (("Key=a=b",), {"Key": "a=b"}),
+            (("Key=a=b Other=c",), {"Key": "a=b", "Other": "c"}),
+            (('"a=b"=c=d',), {"a=b": "c=d"}),
+        ]:
+            self.assertEqual(CfnTags().convert(value, None, None), expected)
