@@ -143,6 +143,28 @@ class S3Uploader:
         )
         return self.upload(file_name, remote_path)
 
+    def find_duplicate(self, precomputed_md5: str, extension: Optional[str] = None) -> Optional[str]:
+        """
+        Returns the S3 URL of an already uploaded object with this MD5, so that the caller does not have to
+        create the file to upload. Returns None if the file has to be uploaded.
+
+        :param precomputed_md5: md5 hash that upload_with_dedup would be called with
+        :param extension: String of file extension appended to the object
+        :return: S3 URL of the existing object, or None
+        """
+        if self.force_upload:
+            return None
+
+        remote_path = get_uploaded_s3_object_name(precomputed_md5=precomputed_md5, extension=extension)
+        if self.prefix:
+            remote_path = "{0}/{1}".format(self.prefix, remote_path)
+
+        if not self.file_exists(remote_path):
+            return None
+
+        LOG.info("\n\tFile with same data already exists at %s, skipping upload", remote_path)
+        return self.make_url(remote_path)
+
     def delete_artifact(self, remote_path: str, is_key: bool = False) -> bool:
         """
         Deletes a given file from S3

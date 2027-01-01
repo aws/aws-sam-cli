@@ -1,5 +1,6 @@
 import tempfile
 from unittest import TestCase
+from unittest.mock import Mock
 
 from parameterized import parameterized
 
@@ -48,6 +49,18 @@ class TestPackageUtils(TestCase):
     )
     def test_is_not_s3_url(self, url):
         self.assertFalse(utils.is_s3_url(url))
+
+    def test_zip_and_upload_does_not_compress_an_already_uploaded_folder(self):
+        uploader = Mock()
+        uploader.find_duplicate.return_value = "s3://bucket/key"
+        zip_method = Mock()
+
+        with tempfile.TemporaryDirectory() as folder:
+            url = utils.zip_and_upload(folder, uploader, None, zip_method)
+
+        self.assertEqual(url, "s3://bucket/key")
+        zip_method.assert_not_called()
+        uploader.upload_with_dedup.assert_not_called()
 
     def test_zip_folder_uses_different_path_for_same_file_in_different_run(self):
         all_zip_files = set()

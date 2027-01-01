@@ -3393,6 +3393,7 @@ class TestMicrovmImageResource(unittest.TestCase):
     def setUp(self):
         self.s3_uploader = Mock(bucket_name="bucket", prefix=None)
         self.s3_uploader.upload_with_dedup.return_value = self.S3_URL
+        self.s3_uploader.find_duplicate.return_value = None
         self.s3_uploader.get_version_of_artifact.return_value = None
         self.uploaders = Mock()
         self.uploaders.get.return_value = self.s3_uploader
