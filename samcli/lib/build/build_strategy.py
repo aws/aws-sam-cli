@@ -4,6 +4,7 @@ Keeps implementation of different build strategies
 
 import hashlib
 import logging
+import os
 import os.path
 import pathlib
 import shutil
@@ -605,6 +606,9 @@ class IncrementalBuildStrategy(BuildStrategy):
                 build_method,
             )
             result = self._delegate_build_strategy.build_single_function_definition(build_definition)
+        self._create_empty_dependencies_dir(
+            build_definition, build_definition.codeuri, build_definition.runtime, build_method
+        )
         self._refresh_uv_manifest_hash(
             build_definition, build_definition.codeuri, build_definition.runtime, build_method
         )
@@ -616,6 +620,7 @@ class IncrementalBuildStrategy(BuildStrategy):
                 layer_definition, layer_definition.codeuri, layer_definition.build_method
             )
             result = self._delegate_build_strategy.build_single_layer_definition(layer_definition)
+        self._create_empty_dependencies_dir(layer_definition, layer_definition.codeuri, layer_definition.build_method)
         self._refresh_uv_manifest_hash(layer_definition, layer_definition.codeuri, layer_definition.build_method)
         return result
 
@@ -662,6 +667,29 @@ class IncrementalBuildStrategy(BuildStrategy):
                 )
 
         build_definition.download_dependencies = is_manifest_changed or is_dependencies_dir_missing
+
+    def _create_empty_dependencies_dir(
+        self,
+        build_definition: AbstractBuildDefinition,
+        codeuri: Optional[str],
+        runtime: Optional[str],
+        build_method: Optional[str] = None,
+    ) -> None:
+        """
+        pip doesn't create the dependencies folder when requirements.txt lists no packages, and a missing folder
+        makes every following build run pip again. Creates it after a successful build of such a function or layer.
+        """
+        # Only the pip workflow: other Python build methods don't necessarily fill the dependencies folder
+        if not (runtime or "").startswith("python") or build_method not in (None, runtime):
+            return
+
+        manifest = pathlib.Path(self._base_dir, cast(str, codeuri), self._manifest_path_override or "requirements.txt")
+        if not manifest.is_file():
+            return
+
+        lines = manifest.read_bytes().splitlines()
+        if all(not line.strip() or line.strip().startswith(b"#") for line in lines):
+            os.makedirs(build_definition.dependencies_dir, exist_ok=True)
 
     def _refresh_uv_manifest_hash(
         self,
