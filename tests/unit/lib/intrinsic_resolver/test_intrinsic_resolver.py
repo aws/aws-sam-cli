@@ -795,6 +795,16 @@ class TestIntrinsicFnAndResolver(TestCase):
         with self.assertRaises(InvalidIntrinsicException, msg="Invalid Condition"):
             self.resolver.intrinsic_property_resolver({"Fn::And": [{"Condition": "NOT_VALID_CONDITION"}]}, True)
 
+    @parameterized.expand([(0, "first"), (1, "second"), (2, "third"), (3, "4th")])
+    def test_fn_and_missing_condition_message_names_position(self, index, ordinal):
+        arguments = [{"Fn::Equals": ["a", "a"]}] * index + [{"Condition": "NOT_VALID_CONDITION"}]
+        with self.assertRaises(InvalidIntrinsicException) as ctx:
+            self.resolver.intrinsic_property_resolver({"Fn::And": arguments}, True)
+        self.assertEqual(
+            ctx.exception.args[0],
+            "The {} argument to Fn::And is missing from the intrinsic function".format(ordinal),
+        )
+
 
 class TestIntrinsicFnOrResolver(TestCase):
     def setUp(self):
@@ -871,6 +881,16 @@ class TestIntrinsicFnOrResolver(TestCase):
     def test_fn_or_invalid_condition(self):
         with self.assertRaises(InvalidIntrinsicException, msg="Invalid Condition"):
             self.resolver.intrinsic_property_resolver({"Fn::Or": [{"Condition": "NOT_VALID_CONDITION"}]}, True)
+
+    @parameterized.expand([(0, "first"), (1, "second"), (2, "third"), (3, "4th")])
+    def test_fn_or_missing_condition_message_names_position(self, index, ordinal):
+        arguments = [{"Fn::Equals": ["a", "b"]}] * index + [{"Condition": "NOT_VALID_CONDITION"}]
+        with self.assertRaises(InvalidIntrinsicException) as ctx:
+            self.resolver.intrinsic_property_resolver({"Fn::Or": arguments}, True)
+        self.assertEqual(
+            ctx.exception.args[0],
+            "The {} argument to Fn::Or is missing from the intrinsic function".format(ordinal),
+        )
 
 
 class TestIntrinsicFnIfResolver(TestCase):
