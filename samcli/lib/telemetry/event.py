@@ -132,8 +132,8 @@ class Event:
             f"Event(event_name={self.event_name.value}, "
             f"event_value={self.event_value}, "
             f"thread_id={self.thread_id.hex}, "
-            f"time_stamp={self.time_stamp})",
-            f"exception_name={self.exception_name})",
+            f"time_stamp={self.time_stamp}, "
+            f"exception_name={self.exception_name})"
         )
 
     def to_json(self):
