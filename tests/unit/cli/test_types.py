@@ -149,6 +149,10 @@ class TestCfnParameterOverridesType(TestCase):
         result = self.param_type.convert(input, None, None)
         self.assertEqual(result, expected, msg="Failed with Input = " + str(input))
 
+    def test_booleans_from_config_file_are_lowercase(self):
+        result = self.param_type.convert({"Enabled": True, "Debug": False, "Flags": [True, False]}, None, None)
+        self.assertEqual(result, {"Enabled": "true", "Debug": "false", "Flags": "true,false"})
+
     @parameterized.expand(
         [
             (
