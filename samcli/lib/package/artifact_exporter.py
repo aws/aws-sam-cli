@@ -18,6 +18,7 @@ import copy
 import logging
 import os
 from typing import Any, Dict, List, Optional, Sequence, cast
+from urllib.parse import urlparse
 
 from botocore.utils import set_value_from_jmespath
 
@@ -204,7 +205,22 @@ def _export_global_artifacts_pass(template_dict: Any, uploader, template_dir: st
     return template_dict
 
 
-class CloudFormationStackResource(ResourceZip):
+class _CloudFormationTemplateResource(ResourceZip):
+    def get_property_value(self, resource_dict: Optional[Dict]) -> Dict:
+        """Get the S3 artifact location, skipping virtual-hosted remote templates."""
+        template_url = (resource_dict or {}).get(self.PROPERTY_NAME)
+        if isinstance(template_url, str) and template_url.startswith(("http://", "https://")):
+            hostname = urlparse(template_url).hostname or ""
+            # SAM uploads use path-style endpoints. Check for the bucket prefix before parsing,
+            # since a virtual-hosted URL for an s3-prefixed bucket can resemble a path-style URL.
+            if hostname.endswith((".amazonaws.com", ".amazonaws.com.cn", ".api.aws")) and (
+                ".s3." in hostname or ".s3-" in hostname
+            ):
+                return {"Bucket": None, "Key": None}
+        return cast(Dict, super().get_property_value(resource_dict))
+
+
+class CloudFormationStackResource(_CloudFormationTemplateResource):
     """
     Represents CloudFormation::Stack resource that can refer to a nested
     stack template via TemplateURL property.
@@ -421,7 +437,7 @@ class ServerlessApplicationResource(CloudFormationStackResource):
     PROPERTY_NAME = RESOURCES_WITH_LOCAL_PATHS[AWS_SERVERLESS_APPLICATION][0]
 
 
-class CloudFormationStackSetResource(ResourceZip):
+class CloudFormationStackSetResource(_CloudFormationTemplateResource):
     """
     Represents CloudFormation::StackSet resource that can refer to a
     stack template via TemplateURL property.
