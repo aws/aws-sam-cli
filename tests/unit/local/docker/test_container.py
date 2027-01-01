@@ -2,16 +2,15 @@
 Unit test for Container class
 """
 
-import base64
 import json
 import threading
 import time
 from unittest import TestCase
-from unittest.mock import MagicMock, Mock, call, patch, ANY
-from parameterized import parameterized
+from unittest.mock import ANY, MagicMock, Mock, call, patch
 
 import docker
-from docker.errors import NotFound, APIError
+from docker.errors import APIError, NotFound
+from parameterized import parameterized
 from requests import RequestException
 
 from samcli.commands.local.lib.debug_context import DebugContext
@@ -19,12 +18,13 @@ from samcli.lib.utils.packagetype import IMAGE
 from samcli.lib.utils.stream_writer import StreamWriter
 from samcli.local.docker.container import (
     Container,
+    ContainerConnectionTimeoutException,
     ContainerContext,
     ContainerNotStartableException,
     ContainerResponseException,
-    ContainerConnectionTimeoutException,
     PortAlreadyInUse,
 )
+from samcli.local.docker.exceptions import ContainerCreationFailedException
 
 
 class TestContainer_init(TestCase):
@@ -89,6 +89,35 @@ class TestContainer_create(TestCase):
         self.mock_docker_client.containers.create = Mock()
         self.mock_docker_client.networks = Mock()
         self.mock_docker_client.networks.get = Mock()
+
+    def test_create_reports_port_conflict_without_template_advice(self):
+        detail = 'failed to parse port mapping "0.0.0.0:7311:8080/tcp": port is already allocated'
+        self.mock_docker_client.containers.create.side_effect = APIError(
+            "500 Server Error: port is already allocated", explanation=detail
+        )
+        container = Container(
+            self.image, self.cmd, self.working_dir, self.host_dir, docker_client=self.mock_docker_client
+        )
+
+        with self.assertRaises(ContainerCreationFailedException) as raised:
+            container.create(self.container_context)
+
+        self.assertIn("host port is already in use", str(raised.exception))
+        self.assertNotIn("check template", str(raised.exception))
+
+    def test_create_keeps_template_advice_for_other_api_errors(self):
+        detail = "invalid mount configuration"
+        self.mock_docker_client.containers.create.side_effect = APIError(
+            "500 Server Error: invalid mount configuration", explanation=detail
+        )
+        container = Container(
+            self.image, self.cmd, self.working_dir, self.host_dir, docker_client=self.mock_docker_client
+        )
+
+        with self.assertRaises(ContainerCreationFailedException) as raised:
+            container.create(self.container_context)
+
+        self.assertIn("check template for potential issue", str(raised.exception))
 
     @patch("samcli.local.docker.container.Container._create_mapped_symlink_files")
     def test_must_create_container_with_required_values(self, mock_resolve_symlinks):
