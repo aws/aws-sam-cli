@@ -6,7 +6,7 @@ import base64
 import logging
 from datetime import datetime, timezone
 from time import time
-from typing import Any, Dict
+from typing import Any, Dict, List, Optional, Tuple
 
 from samcli.local.apigw.path_converter import PathConverter
 from samcli.local.apigw.route import Route
@@ -45,21 +45,11 @@ def construct_v1_event(
     protocol = flask_request.environ.get("SERVER_PROTOCOL", "HTTP/1.1")
     host = flask_request.host
 
-    request_data = flask_request.get_data()
-
-    request_mimetype = flask_request.mimetype
-
-    is_base_64 = _should_base64_encode(binary_types, request_mimetype)
-
-    if is_base_64:
-        LOG.debug("Incoming Request seems to be binary. Base64 encoding the request data before sending to Lambda.")
-        request_data = base64.b64encode(request_data)
-
-    if request_data:
-        # Flask does not parse/decode the request data. We should do it ourselves
-        # Note(xinhol): here we change request_data's type from bytes to str and confused mypy
-        # We might want to consider to use a new variable here.
-        request_data = request_data.decode("utf-8")
+    request_data, is_base_64 = _encode_request_body(
+        flask_request.get_data(),
+        binary_types,
+        flask_request.mimetype,
+    )
 
     query_string_dict, multi_value_query_string_dict = _query_string_params(flask_request)
 
@@ -122,19 +112,11 @@ def construct_v2_event_http(
     """
     method = flask_request.method
 
-    request_data = flask_request.get_data()
-
-    request_mimetype = flask_request.mimetype
-
-    is_base_64 = _should_base64_encode(binary_types, request_mimetype)
-
-    if is_base_64:
-        LOG.debug("Incoming Request seems to be binary. Base64 encoding the request data before sending to Lambda.")
-        request_data = base64.b64encode(request_data)
-
-    if request_data is not None:
-        # Flask does not parse/decode the request data. We should do it ourselves
-        request_data = request_data.decode("utf-8")
+    request_data, is_base_64 = _encode_request_body(
+        flask_request.get_data(),
+        binary_types,
+        flask_request.mimetype,
+    )
 
     query_string_dict = _query_string_params_v_2_0(flask_request)
 
@@ -310,6 +292,48 @@ def _event_http_headers(flask_request, port):
     headers["X-Forwarded-Proto"] = flask_request.scheme
     headers["X-Forwarded-Port"] = str(port)
     return headers
+
+
+def _encode_request_body(
+    request_data: Optional[bytes],
+    binary_types: List[str],
+    request_mimetype: Optional[str],
+) -> Tuple[Optional[str], bool]:
+    """
+    Decode or base64-encode a Flask request body for an API Gateway Lambda event.
+
+    If the request mimetype matches binary_types, or if the body cannot be decoded
+    as UTF-8 (for example a multipart/form-data upload containing a PDF), the body
+    is base64-encoded and is_base_64 is returned as True.
+
+    Parameters
+    ----------
+    request_data : Optional[bytes]
+        Raw request body bytes from Flask
+    binary_types : List[str]
+        Configured binary media types for the API
+    request_mimetype : Optional[str]
+        Mimetype of the incoming request
+
+    Returns
+    -------
+    Tuple[Optional[str], bool]
+        Tuple of (decoded or base64-encoded body string, is_base_64 flag)
+    """
+    is_base_64 = _should_base64_encode(binary_types, request_mimetype)
+
+    if request_data is None:
+        return None, is_base_64
+
+    if is_base_64:
+        LOG.debug("Incoming Request seems to be binary. Base64 encoding the request data before sending to Lambda.")
+        return base64.b64encode(request_data).decode("utf-8"), True
+
+    try:
+        return request_data.decode("utf-8"), False
+    except UnicodeDecodeError:
+        LOG.debug("Incoming Request is not valid UTF-8. Base64 encoding the request data before sending to Lambda.")
+        return base64.b64encode(request_data).decode("utf-8"), True
 
 
 def _should_base64_encode(binary_types, request_mimetype):
