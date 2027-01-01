@@ -720,3 +720,89 @@ class TestDeleteContextProtectedLeftover(TestCase):
         messages = " ".join(str(c) for c in click_mock.echo.call_args_list)
         self.assertNotIn("does not exist", messages)
         self.assertNotIn("left by an earlier delete", messages)
+
+
+class TestDeleteContextArtifactOrder(TestCase):
+    """Artifacts must only be deleted after the stack is gone (#9541)."""
+
+    def _run(self, delete_stack_side_effect=None, holder=None):
+        order = MagicMock()
+        with (
+            patch.object(CfnUtils, "can_delete_stack", MagicMock(return_value=True)),
+            patch.object(CfnUtils, "get_stack_template", MagicMock(return_value="Hello World")),
+            patch.object(CfnUtils, "delete_stack") as delete_stack_mock,
+            patch.object(CfnUtils, "wait_for_delete") as wait_mock,
+            patch.object(Template, "delete") as template_delete_mock,
+            patch.object(S3Uploader, "delete_prefix_artifacts") as s3_delete_mock,
+            patch("samcli.commands.delete.delete_context.delete_web_function_code_bucket", MagicMock()),
+            patch("samcli.lib.package.ecr_uploader.get_validated_container_client"),
+            patch("samcli.commands.delete.delete_context.click.get_current_context"),
+            patch("samcli.commands.delete.delete_context.get_boto_client_provider_with_config"),
+        ):
+            if delete_stack_side_effect is not None:
+                delete_stack_mock.side_effect = delete_stack_side_effect
+            order.attach_mock(delete_stack_mock, "delete_stack")
+            order.attach_mock(wait_mock, "wait_for_delete")
+            order.attach_mock(template_delete_mock, "template_delete")
+            order.attach_mock(s3_delete_mock, "s3_delete_prefix_artifacts")
+            if holder is not None:
+                holder["template_delete"] = template_delete_mock
+                holder["s3_delete"] = s3_delete_mock
+            with DeleteContext(
+                stack_name="my-app", region=None, profile=None, no_prompts=True, s3_bucket="b", s3_prefix="p"
+            ) as delete_context:
+                delete_context.run()
+        return order, template_delete_mock, s3_delete_mock
+
+    def test_artifacts_are_deleted_after_the_stack(self):
+        order, _, _ = self._run()
+        calls = [(c[0], c[2].get("stack_name") or (c[1][0] if c[1] else None)) for c in order.mock_calls]
+        stack_wait = calls.index(("wait_for_delete", "my-app"))
+        self.assertGreater(calls.index(("template_delete", None)), stack_wait)
+        self.assertGreater(calls.index(("s3_delete_prefix_artifacts", None)), stack_wait)
+
+    def test_artifacts_are_kept_when_stack_deletion_is_refused(self):
+        holder = {}
+        with self.assertRaises(Exception):
+            self._run(delete_stack_side_effect=Exception("AccessDenied"), holder=holder)
+        holder["template_delete"].assert_not_called()
+        holder["s3_delete"].assert_not_called()
+
+    def test_main_stack_ecr_repos_are_deleted_before_the_stack(self):
+        # CloudFormation cannot delete a non-empty AWS::ECR::Repository
+        # in the main stack, so approved repositories go first, while the
+        # remaining artifacts still wait until the stack is gone.
+        order = MagicMock()
+        with (
+            patch.object(CfnUtils, "can_delete_stack", MagicMock(return_value=True)),
+            patch.object(CfnUtils, "get_stack_template", MagicMock(return_value="Hello World")),
+            patch.object(CfnUtils, "delete_stack") as delete_stack_mock,
+            patch.object(CfnUtils, "wait_for_delete") as wait_mock,
+            patch.object(
+                Template,
+                "get_ecr_repos",
+                MagicMock(side_effect=({"MainRepo": {"Repository": "main-repo"}}, {})),
+            ),
+            patch.object(Template, "delete") as template_delete_mock,
+            patch.object(ECRUploader, "delete_ecr_repository") as ecr_delete_mock,
+            patch.object(S3Uploader, "delete_prefix_artifacts"),
+            patch("samcli.commands.delete.delete_context.delete_web_function_code_bucket", MagicMock()),
+            patch("samcli.lib.package.ecr_uploader.get_validated_container_client"),
+            patch("samcli.commands.delete.delete_context.click.get_current_context"),
+            patch("samcli.commands.delete.delete_context.get_boto_client_provider_with_config"),
+        ):
+            order.attach_mock(ecr_delete_mock, "ecr_delete")
+            order.attach_mock(delete_stack_mock, "delete_stack")
+            order.attach_mock(wait_mock, "wait_for_delete")
+            order.attach_mock(template_delete_mock, "template_delete")
+            with DeleteContext(
+                stack_name="my-app", region=None, profile=None, no_prompts=True, s3_bucket="b", s3_prefix="p"
+            ) as delete_context:
+                delete_context.run()
+
+        names = [c[0] for c in order.mock_calls]
+        self.assertLess(names.index("ecr_delete"), names.index("delete_stack"))
+        self.assertGreater(names.index("template_delete"), names.index("wait_for_delete"))
+        ecr_delete_mock.assert_called_once_with(physical_id="main-repo")
+        # Already removed, so template artifact cleanup must skip it.
+        self.assertIn(call(retain_resources=["MainRepo"]), template_delete_mock.call_args_list)

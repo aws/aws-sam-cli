@@ -168,14 +168,17 @@ class DeleteContext:
             default=False,
         )
 
-    def ecr_repos_prompts(self, template: Template):
+    def ecr_repos_prompts(self, template: Template, ecr_repos=None):
         """
         User prompts to delete the ECR repositories for the given template.
 
         :param template: Template to get the ECR repositories.
+        :param ecr_repos: ECR repositories already fetched from the template,
+            so callers that also need them do not fetch them twice.
         """
         retain_repos = []
-        ecr_repos = template.get_ecr_repos()
+        if ecr_repos is None:
+            ecr_repos = template.get_ecr_repos()
 
         if not self.no_prompts:
             for logical_id in ecr_repos:
@@ -195,26 +198,35 @@ class DeleteContext:
                     retain_repos.append(logical_id)
         return retain_repos
 
-    def delete_ecr_companion_stack(self):
+    def delete_ecr_companion_stack(self, should_delete=None, companion_template=None, retain_repos=None):
         """
         Delete the ECR companion stack and ECR repositories based
         on user input.
+
+        Callers that must collect every prompt before deleting anything
+        (see delete()) pass the companion template and the retain list
+        they already gathered, so no question is asked mid-deletion.
         """
-        delete_ecr_companion_stack_prompt = self.ecr_companion_stack_prompts()
+        delete_ecr_companion_stack_prompt = (
+            self.ecr_companion_stack_prompts() if should_delete is None else should_delete
+        )
         if delete_ecr_companion_stack_prompt or self.no_prompts:
-            cf_ecr_companion_stack_template = self.cf_utils.get_stack_template(
-                self.companion_stack_name, TEMPLATE_STAGE
-            )
+            ecr_companion_stack_template = companion_template
+            if ecr_companion_stack_template is None:
+                cf_ecr_companion_stack_template = self.cf_utils.get_stack_template(
+                    self.companion_stack_name, TEMPLATE_STAGE
+                )
 
-            ecr_companion_stack_template = Template(
-                template_path=None,
-                parent_dir=None,
-                uploaders=self.uploaders,
-                code_signer=None,
-                template_str=cf_ecr_companion_stack_template,
-            )
+                ecr_companion_stack_template = Template(
+                    template_path=None,
+                    parent_dir=None,
+                    uploaders=self.uploaders,
+                    code_signer=None,
+                    template_str=cf_ecr_companion_stack_template,
+                )
 
-            retain_repos = self.ecr_repos_prompts(ecr_companion_stack_template)
+            if retain_repos is None:
+                retain_repos = self.ecr_repos_prompts(ecr_companion_stack_template)
             # Delete the repos created by ECR companion stack if not retained
             ecr_companion_stack_template.delete(retain_resources=retain_repos)
 
@@ -274,32 +286,56 @@ class DeleteContext:
 
         self.s3_prompts()
 
-        retain_resources = self.ecr_repos_prompts(template)
+        main_ecr_repos = template.get_ecr_repos()
+        retain_resources = self.ecr_repos_prompts(template, main_ecr_repos)
 
-        # ECR companion stack delete prompts, if it exists
+        # ECR companion stack delete prompts, if it exists. Ask every
+        # question now, but only act after the main stack is gone (see
+        # below), so aborting at a prompt cannot strand a half-deleted
+        # stack with its companion and artifacts left behind.
         companion_stack = CompanionStack(self.stack_name)
 
         ecr_companion_stack_exists = self.cf_utils.can_delete_stack(stack_name=companion_stack.stack_name)
+        delete_companion_stack = False
+        companion_template = None
+        companion_retain_repos = None
         if ecr_companion_stack_exists:
             LOG.debug("ECR Companion stack found for the input stack")
             self.companion_stack_name = companion_stack.stack_name
-            self.delete_ecr_companion_stack()
-
-        # Delete the artifacts and retain resources user selected not to delete
-        template.delete(retain_resources=retain_resources)
-
-        # Delete the CF template file in S3
-        if self.delete_cf_template_file:
-            self.s3_uploader.delete_artifact(remote_path=self.cf_template_file_name)
-
-        # Delete the folder of artifacts if s3_bucket and s3_prefix provided
-        elif self.delete_artifacts_folder:
-            self.s3_uploader.delete_prefix_artifacts()
+            delete_companion_stack = self.ecr_companion_stack_prompts()
+            if delete_companion_stack or self.no_prompts:
+                cf_companion_template = self.cf_utils.get_stack_template(
+                    self.companion_stack_name, TEMPLATE_STAGE
+                )
+                companion_template = Template(
+                    template_path=None,
+                    parent_dir=None,
+                    uploaders=self.uploaders,
+                    code_signer=None,
+                    template_str=cf_companion_template,
+                )
+                companion_retain_repos = self.ecr_repos_prompts(companion_template)
 
         # Find retained Web Functions now, while nested stacks still exist
         retained = retained_web_functions(
             template.template_dict, retain_resources, self.cloudformation_client, self.stack_name
         )
+
+        # AWS::ECR::Repository resources in the main stack are stack
+        # resources, not artifacts the stack points to: CloudFormation
+        # cannot delete a non-empty repository (unless EmptyOnDelete is
+        # set), so the repositories the user agreed to delete must be
+        # removed before delete_stack, or every such delete ends in
+        # DELETE_FAILED. Everything else the template references is
+        # still deleted only after the stack is gone.
+        deleted_ecr_repos = []
+        for logical_id, repo in main_ecr_repos.items():
+            if logical_id in retain_resources:
+                continue
+            repo_name = repo.get("Repository") if isinstance(repo, dict) else None
+            if repo_name and isinstance(repo_name, str):
+                self.ecr_uploader.delete_ecr_repository(physical_id=repo_name)
+                deleted_ecr_repos.append(logical_id)
 
         # Delete the primary input stack
         try:
@@ -316,6 +352,28 @@ class DeleteContext:
                 deployment_config=self._deployment_config,
             )
             self.cf_utils.wait_for_delete(self.stack_name)
+
+        # The stack is gone, so it is now safe to delete the artifacts it
+        # referenced. Deleting them first would leave still-deployed
+        # functions without their code zips/images if stack deletion failed.
+        if ecr_companion_stack_exists:
+            self.delete_ecr_companion_stack(
+                should_delete=delete_companion_stack,
+                companion_template=companion_template,
+                retain_repos=companion_retain_repos,
+            )
+
+        # Delete the artifacts and retain resources user selected not to
+        # delete. Main-stack ECR repositories were already removed above.
+        template.delete(retain_resources=retain_resources + deleted_ecr_repos)
+
+        # Delete the CF template file in S3
+        if self.delete_cf_template_file:
+            self.s3_uploader.delete_artifact(remote_path=self.cf_template_file_name)
+
+        # Delete the folder of artifacts if s3_bucket and s3_prefix provided
+        elif self.delete_artifacts_folder:
+            self.s3_uploader.delete_prefix_artifacts()
 
         # Delete the code bucket after the stack (revisions read from it), unless a Web Function is retained
         if retained:
