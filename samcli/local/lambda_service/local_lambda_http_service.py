@@ -52,6 +52,7 @@ class FunctionNamePathConverter(BaseConverter):
 
 class LocalLambdaHttpService(BaseLocalService):
     INVOKE_ENDPOINT = "/2015-03-31/functions/<function_path:function_name>/invocations"
+    INVOKE_QUERY_PARAMETERS = frozenset({"Qualifier"})
 
     def __init__(self, lambda_runner, port, host, stderr=None, ssl_context=None):
         """
@@ -162,7 +163,7 @@ class LocalLambdaHttpService(BaseLocalService):
 
         The following are invalid for invoke requests:
             1. The Request data is not json serializable
-            2. Query Parameters are sent to the endpoint
+            2. Query Parameters other than 'Qualifier' are sent to the endpoint
             3. The Request Content-Type is not application/json
             4. 'X-Amz-Log-Type' header is not 'None'
             5. 'X-Amz-Invocation-Type' header is not 'RequestResponse'
@@ -193,8 +194,14 @@ class LocalLambdaHttpService(BaseLocalService):
                 "Could not parse request body into json: No JSON object could be decoded"
             )
 
-        if flask_request.args:
-            LOG.debug("Query parameters are in the request but not supported for invoke endpoint")
+        # The Invoke API takes the version or alias as the `Qualifier` query parameter. Like a qualifier in the
+        # function name, it is accepted and ignored: the local function is invoked whatever version is asked for.
+        unsupported_query_parameters = set(flask_request.args) - LocalLambdaHttpService.INVOKE_QUERY_PARAMETERS
+        if unsupported_query_parameters:
+            LOG.debug(
+                "Query parameters %s are in the request but not supported for invoke endpoint",
+                sorted(unsupported_query_parameters),
+            )
             return LambdaErrorResponses.invalid_request_content("Query Parameters are not supported")
 
         request_headers = flask_request.headers
